@@ -580,7 +580,7 @@ local function parseKey(name)
 end
 
 local function typing()
-	return UserInputService:GetFocusedTextBox() ~= nil
+	return UserInputService:GetFocusedTextBox() ~= nil or state.uiListening == true
 end
 
 local function isDown(spec)
@@ -2661,6 +2661,9 @@ local function unload(reason)
 	restoreMovement()
 	removeAllEsp()
 	releaseTrigger()
+	for _, hook in ipairs(state.unloadHooks or {}) do
+		pcall(hook)
+	end
 	genv.__PANEL_UNLOAD = nil
 	warn("[panel] unloaded: " .. tostring(reason))
 end
@@ -2768,7 +2771,1120 @@ connections[#connections + 1] = UserInputService.InputBegan:Connect(function(inp
 end)
 
 if STANDALONE then
-	loadEmbedded()
+	if loadEmbedded() then
+		guard("menu", function()
+			local createMenu = (function()
+-- In-game menu for the standalone build. This file is not run on its own: tools/build-standalone.js puts it into client/main.lua
+-- at the menu marker comment, with the UI spec (tools/ui-spec.js, made from web/basic.js + server/config.js) filled in.
+-- It is the Basic view of the web editor drawn with Roblox Instances: same tabs, panels, sub-tabs, labels, sliders, key buttons and color pickers.
+-- It edits state.cfg in place; the features of main.lua read state.cfg every frame, so changes are live.
+-- Plain Lua 5.1 syntax (no Luau-only syntax) so it parses in any executor.
+
+local SPEC_JSON = [==[{"tabs":[{"id":"main","label":"General","columns":[[{"path":"main.selection","title":"Target Selection","hint":"Automatic picks the target for you. Manual locks one with the lock key.","rows":[{"k":"key","path":"main.selection.targetKey","label":"Lock key (Manual mode)"},{"k":"enum","path":"main.selection.mode","label":"Target mode","options":["Automatic","Manual"]}]},{"path":"main.display","title":"Color","rows":[{"k":"color","path":"main.display.primaryColor","label":"Main color"}]}]]},{"id":"combat","label":"Combat","columns":[[{"path":"combat.aimbot","title":"Aimbot","subtabs":[{"name":"Aimbot","rows":[{"k":"check","path":"combat.aimbot.enabled","label":"On","sw":[]},{"k":"enum","path":"combat.aimbot.method","label":"Method","options":["Camera","Mouse"]},{"k":"enum","path":"combat.aimbot.hitLocation.part","label":"Aim at","options":["Closest Point","Head","HumanoidRootPart"]},{"k":"check","path":"combat.aimbot.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.aimbot.activation.settings","label":"Key"}],"hint":"Pulls your aim toward the target. Use a key off means always on."},{"name":"Prediction","rows":[{"k":"check","path":"combat.aimbot.prediction.enabled","label":"Enabled","sw":[],"help":"Aims ahead of a moving target: the target velocity divided by X (horizontal) and Y (vertical) is added to the aim point. A bigger number predicts less."},{"k":"slider","path":"combat.aimbot.prediction.settings.x","label":"X (Division)","min":1,"max":20,"step":0.01},{"k":"slider","path":"combat.aimbot.prediction.settings.y","label":"Y (Division)","min":1,"max":20,"step":0.01}]},{"name":"Smoothness","rows":[{"k":"check","path":"combat.aimbot.smoothness.enabled","label":"Enabled","sw":[]},{"k":"slider","path":"combat.aimbot.smoothness.x","label":"Smoothness X","min":1,"max":20,"step":0.1},{"k":"slider","path":"combat.aimbot.smoothness.y","label":"Smoothness Y","min":1,"max":20,"step":0.1}]},{"name":"FOV","rows":[{"k":"check","path":"combat.aimbot.fov.enabled","label":"Enabled","sw":[{"path":"combat.aimbot.fov.color","label":"Color"},{"path":"combat.aimbot.fov.fillColor","label":"Fill color","op":"combat.aimbot.fov.fillOpacity"}]},{"k":"check","path":"combat.aimbot.fov.glow","label":"Glow","sw":[]},{"k":"check","path":"combat.aimbot.fov.filled","label":"Filled","sw":[]},{"k":"slider","path":"combat.aimbot.fov.size.x","label":"Size","min":1,"max":1000,"step":1},{"k":"enum","path":"combat.aimbot.fov.style","label":"Style","options":["Smooth"]}]}]},{"path":"combat.triggerBot","title":"Trigger Bot","hint":"Clicks for you while an enemy is under the cursor. Hitbox Mul 1.00 is the real hitbox; higher makes enemies easier to hit.","rows":[{"k":"check","path":"combat.triggerBot.enabled","label":"Enabled","sw":[]},{"k":"check","path":"combat.triggerBot.visibleCheck","label":"Visible Check","sw":[]},{"k":"check","path":"combat.triggerBot.teamCheck","label":"Team Check","sw":[]},{"k":"slider","path":"combat.triggerBot.hitboxMul","label":"Hitbox Mul","min":1,"max":5,"step":0.01},{"k":"slider","path":"combat.triggerBot.delayMs","label":"Delay (ms)","min":0,"max":500,"step":1},{"k":"slider","path":"combat.triggerBot.releaseMs","label":"Release (ms)","min":0,"max":500,"step":1},{"k":"slider","path":"combat.triggerBot.clickCooldown","label":"Seconds between clicks","min":0,"max":1,"step":0.01},{"k":"check","path":"combat.triggerBot.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.triggerBot.activation.settings","label":"Key"}]},{"path":"combat.hitboxExpander","title":"Hitbox Expander","hint":"Makes enemy hitboxes bigger.","rows":[{"k":"check","path":"combat.hitboxExpander.enabled","label":"On","sw":[]},{"k":"check","path":"combat.hitboxExpander.targetOnly","label":"Only my target","sw":[]},{"k":"enum","path":"combat.hitboxExpander.type","label":"Mode","options":["Multiply","Set"]},{"k":"slider","path":"combat.hitboxExpander.size.x","label":"Size X","min":1,"max":50,"step":0.5},{"k":"slider","path":"combat.hitboxExpander.size.y","label":"Size Y","min":1,"max":50,"step":0.5},{"k":"slider","path":"combat.hitboxExpander.size.z","label":"Size Z","min":1,"max":50,"step":0.5},{"k":"check","path":"combat.hitboxExpander.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.hitboxExpander.activation.settings","label":"Key"}]}]]},{"id":"character","label":"Movement","columns":[[{"path":"character.movement","title":"Movement","hint":"Speed Amount and Fly Amount multiply your walk speed: 1 is normal, 2 is double. Height is studs above the floor. Right-click a key to pick Hold / Toggle / Always / Click.","rows":[{"k":"check","path":"character.movement.noClip.enabled","label":"No-Clip","sw":[],"bind":"character.movement.noClip.activation"},{"k":"check","path":"character.movement.infJump.enabled","label":"Inf Jump","sw":[],"help":"Lets you jump again while you are in the air."},{"k":"check","path":"character.movement.clickTp.enabled","label":"Click TP","sw":[],"bind":"character.movement.clickTp.activation"},{"k":"check","path":"character.movement.speed.enabled","label":"Speed","sw":[],"bind":"character.movement.speed.activation"},{"k":"enum","path":"character.movement.speed.method","label":"Speed Method","options":["Velocity"]},{"k":"slider","path":"character.movement.speed.amount","label":"Speed Amount","min":1,"max":10,"step":0.1},{"k":"check","path":"character.movement.flight.enabled","label":"Flight","sw":[],"bind":"character.movement.flight.activation"},{"k":"enum","path":"character.movement.flight.method","label":"Fly Method","options":["Velocity"]},{"k":"slider","path":"character.movement.flight.amount","label":"Fly Amount","min":1,"max":10,"step":0.1},{"k":"check","path":"character.movement.jump.enabled","label":"Jump","sw":[],"tone":"warn"},{"k":"slider","path":"character.movement.jump.power","label":"Jump Power","min":0,"max":500,"step":1},{"k":"check","path":"character.movement.float.enabled","label":"Float","sw":[],"tone":"warn"},{"k":"slider","path":"character.movement.float.height","label":"Height","min":1,"max":20,"step":0.5}]}]]},{"id":"visual","label":"Visuals","columns":[[{"path":"visual.esp","title":"ESP","subtabs":[{"name":"ESP","rows":[{"k":"check","path":"visual.esp.enabled","label":"Enabled","sw":[]},{"k":"check","path":"visual.esp.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"visual.esp.activation.settings","label":"Key"},{"k":"check","path":"visual.esp.teamCheck","label":"Team Check","sw":[]},{"k":"check","path":"visual.esp.visibleCheck.enabled","label":"Visible Check","sw":[{"path":"visual.esp.visibleCheck.visibleColor","label":"Visible color"},{"path":"visual.esp.visibleCheck.hiddenColor","label":"Hidden color"}]},{"k":"check","path":"visual.esp.teamBasedColor","label":"Team Based Color","sw":[]},{"k":"check","path":"visual.esp.textGradient","label":"Text Gradient","sw":[]},{"k":"check","path":"visual.esp.textBackground","label":"Text Background","sw":[]},{"k":"check","path":"visual.esp.outline","label":"Outline","sw":[]},{"k":"check","path":"visual.esp.glow","label":"Glow","sw":[]},{"k":"check","path":"visual.esp.selfEsp","label":"Self ESP","sw":[]},{"k":"enum","path":"visual.esp.sizingType","label":"Sizing Type","options":["Bounding"]},{"k":"slider","path":"visual.esp.renderDistance","label":"Render Distance","min":0,"max":10000,"step":50},{"k":"check","path":"visual.esp.urbanReload.players.enabled","label":"Show players","sw":[]},{"k":"slider","path":"visual.esp.urbanReload.players.maxDistance","label":"Player max distance","min":50,"max":5000,"step":50},{"k":"check","path":"visual.esp.urbanReload.players.box","label":"Player boxes","sw":[]},{"k":"check","path":"visual.esp.urbanReload.players.distance","label":"Player distance","sw":[]},{"k":"check","path":"visual.esp.urbanReload.npcs.enabled","label":"Show NPCs","sw":[]},{"k":"slider","path":"visual.esp.urbanReload.npcs.maxDistance","label":"NPC max distance","min":50,"max":5000,"step":50},{"k":"check","path":"visual.esp.urbanReload.npcs.box","label":"NPC boxes","sw":[]}],"hint":"Draws boxes and names on players and NPCs."},{"name":"Crosshair","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Misc","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Flags","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."}]},{"path":"visual.box","title":"Box","rows":[{"k":"check","path":"visual.box.enabled","label":"Enabled","sw":[{"path":"visual.box.color","label":"Box color"},{"path":"visual.box.fillColor","label":"Fill color","op":"visual.box.fillOpacity"}]},{"k":"check","path":"visual.box.fill","label":"Fill Box","sw":[]},{"k":"enum","path":"visual.box.type","label":"Box Type","options":["2D"]}]},{"path":"visual.name","title":"Name","rows":[{"k":"check","path":"visual.name.enabled","label":"Enabled","sw":[{"path":"visual.name.color","label":"Name color"}]},{"k":"enum","path":"visual.name.type","label":"Type","options":["Name"]}]},{"path":"visual.fovCircle","title":"FOV Circle","hint":"Line thickness of every FOV circle. Each circle is turned on in the FOV tab of its feature.","rows":[{"k":"slider","path":"visual.fovCircle.thickness","label":"Line thickness","min":1,"max":10,"step":1}]},{"path":"visual.targetHighlight","title":"Target Highlight","hint":"Marks the target you are aiming at.","rows":[{"k":"check","path":"visual.targetHighlight.enabled","label":"On","sw":[{"path":"visual.targetHighlight.color","label":"Color","op":"visual.targetHighlight.opacity"}]},{"k":"check","path":"visual.targetHighlight.box","label":"Box","sw":[]},{"k":"check","path":"visual.targetHighlight.name","label":"Name","sw":[]}]}],[{"path":"visual.indicators","title":"Indicators","subtabs":[{"name":"Indicators","rows":[{"k":"check","path":"visual.indicators.distance.enabled","label":"Distance","sw":[{"path":"visual.indicators.distance.color","label":"Distance color"}]},{"k":"check","path":"visual.indicators.equippedItem.enabled","label":"Equipped Item","sw":[{"path":"visual.indicators.equippedItem.color","label":"Equipped item color"}]},{"k":"check","path":"visual.indicators.skeleton.enabled","label":"Skeleton","sw":[{"path":"visual.indicators.skeleton.color","label":"Skeleton color"}]},{"k":"check","path":"visual.indicators.headDot.enabled","label":"Head Dot","sw":[{"path":"visual.indicators.headDot.color","label":"Head dot color"}]},{"k":"check","path":"visual.indicators.headDotGlow","label":"Head Dot Glow","sw":[]},{"k":"check","path":"visual.indicators.profilePicture","label":"Profile Picture","sw":[]}]},{"name":"OOF Arrow","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Radar","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."}]},{"path":"visual.health","title":"Health","rows":[{"k":"check","path":"visual.health.healthBar.enabled","label":"Health Bar","sw":[{"path":"visual.health.healthBar.color","label":"Health bar color"}]},{"k":"check","path":"visual.health.healthBased","label":"Health Based","sw":[]},{"k":"check","path":"visual.health.healthText","label":"Health Text","sw":[]},{"k":"enum","path":"visual.health.textPos","label":"Text Pos","options":["Above Name"]}]},{"path":"visual.chams","title":"Chams","rows":[{"k":"enum","path":"visual.chams.mode","label":"Mode","options":["Default"]},{"k":"check","path":"visual.chams.enabled","label":"Enabled","sw":[{"path":"visual.chams.fillColor","label":"Fill color","op":"visual.chams.fillOpacity"},{"path":"visual.chams.outlineColor","label":"Outline color"}]},{"k":"check","path":"visual.chams.filled","label":"Filled","sw":[]},{"k":"enum","path":"visual.chams.renderingType","label":"Rendering Type","options":["Static"]}]},{"path":"visual.tracer","title":"Tracer","rows":[{"k":"check","path":"visual.tracer.enabled","label":"Enabled","sw":[{"path":"visual.tracer.color","label":"Tracer color"}]},{"k":"enum","path":"visual.tracer.origin","label":"Origin","options":["Top"]}]}]]},{"id":"utilities","label":"Safety","columns":[[{"path":"utilities.panicGround","title":"Panic Key","hint":"Press the key to unload the script.","rows":[{"k":"check","path":"utilities.panicGround.enabled","label":"On","sw":[]},{"k":"key","path":"utilities.panicGround.key","label":"Key"}]}]]}]}]==]
+
+return function(env)
+	local state = env.state
+	local caps = env.caps
+	local HttpService = env.HttpService
+	local UserInputService = env.UserInputService
+	local RunService = env.RunService
+	local LocalPlayer = env.LocalPlayer
+	local connections = env.connections
+
+	local SAVE_FILE = "rbx-panel-config.json"
+	local TOGGLE_KEYS = { RightShift = true, Insert = true }
+	local APPLY_DELAY = 0.15
+
+	local okSpec, SPEC = pcall(HttpService.JSONDecode, HttpService, SPEC_JSON)
+	if not okSpec or type(SPEC) ~= "table" then
+		warn("[panel] menu: UI spec is not valid JSON: " .. tostring(SPEC))
+		return nil
+	end
+
+	-- ------------------------------------------------------------ theme (same palette as web/style.css)
+	local C = {
+		bg = Color3.fromRGB(11, 11, 15),
+		panel = Color3.fromRGB(30, 31, 37),
+		field = Color3.fromRGB(32, 33, 39),
+		box = Color3.fromRGB(43, 44, 51),
+		track = Color3.fromRGB(42, 43, 49),
+		line = Color3.fromRGB(52, 53, 60),
+		text = Color3.fromRGB(217, 218, 223),
+		muted = Color3.fromRGB(132, 133, 143),
+		accent = Color3.fromRGB(241, 241, 244),
+		warn = Color3.fromRGB(235, 196, 90),
+		bad = Color3.fromRGB(235, 87, 87),
+	}
+	local FONT = Enum.Font.Gotham
+	local FONT_BOLD = Enum.Font.GothamBold
+	local TEXT_SIZE = 12
+
+	-- ------------------------------------------------------------ pure helpers
+	local function splitPath(path)
+		local parts = {}
+		for part in string.gmatch(path, "[^%.]+") do
+			parts[#parts + 1] = part
+		end
+		return parts
+	end
+
+	local function getPath(root, path)
+		local node = root
+		for _, key in ipairs(splitPath(path)) do
+			if type(node) ~= "table" then
+				return nil
+			end
+			node = node[key]
+		end
+		return node
+	end
+
+	local function setPath(root, path, value)
+		local parts = splitPath(path)
+		local node = root
+		for i = 1, #parts - 1 do
+			if type(node[parts[i]]) ~= "table" then
+				return false
+			end
+			node = node[parts[i]]
+		end
+		node[parts[#parts]] = value
+		return true
+	end
+
+	local function deepCopy(v)
+		if type(v) ~= "table" then
+			return v
+		end
+		local out = {}
+		for k, x in pairs(v) do
+			out[k] = deepCopy(x)
+		end
+		return out
+	end
+
+	-- Copies values of `src` into `dst` where the key exists in `dst` and the type is the same. Never adds keys.
+	local function mergeInto(dst, src)
+		if type(src) ~= "table" then
+			return
+		end
+		for k, cur in pairs(dst) do
+			local incoming = src[k]
+			if type(cur) == "table" then
+				mergeInto(cur, incoming)
+			elseif incoming ~= nil and type(incoming) == type(cur) then
+				dst[k] = incoming
+			end
+		end
+	end
+
+	local function isHex(s)
+		return type(s) == "string" and string.match(s, "^#%x%x%x%x%x%x$") ~= nil
+	end
+
+	local function hexToColor3(hex)
+		if not isHex(hex) then
+			return Color3.fromRGB(255, 255, 255)
+		end
+		return Color3.fromRGB(tonumber(string.sub(hex, 2, 3), 16), tonumber(string.sub(hex, 4, 5), 16), tonumber(string.sub(hex, 6, 7), 16))
+	end
+
+	local function rgbToHex(r, g, b)
+		local function c(v)
+			return math.max(0, math.min(255, math.floor(v + 0.5)))
+		end
+		return string.format("#%02x%02x%02x", c(r), c(g), c(b))
+	end
+
+	local function hexParts(hex)
+		if not isHex(hex) then
+			return 255, 255, 255
+		end
+		return tonumber(string.sub(hex, 2, 3), 16), tonumber(string.sub(hex, 4, 5), 16), tonumber(string.sub(hex, 6, 7), 16)
+	end
+
+	local function decimalsOf(step)
+		if step >= 1 then
+			return 0
+		end
+		return math.min(3, math.ceil(-math.log(step) / math.log(10) - 1e-9))
+	end
+
+	local function snap(value, lo, hi, step)
+		local v = lo + math.floor((value - lo) / step + 0.5) * step
+		v = math.max(lo, math.min(hi, v))
+		return tonumber(string.format("%.6f", v))
+	end
+
+	local DIGITS = { "Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine" }
+	local function displayKey(name)
+		local fixed = { MouseButton1 = "lmb", MouseButton2 = "rmb", MouseButton3 = "mmb", MouseButton4 = "mb4", MouseButton5 = "mb5" }
+		if fixed[name] then
+			return fixed[name]
+		end
+		for i, d in ipairs(DIGITS) do
+			if name == d then
+				return tostring(i - 1)
+			end
+			if name == "Keypad" .. d then
+				return "kp" .. tostring(i - 1)
+			end
+		end
+		return string.lower(tostring(name))
+	end
+
+	-- Walks every row of the spec once.
+	local function eachRow(fn)
+		for _, tab in ipairs(SPEC.tabs) do
+			for _, col in ipairs(tab.columns) do
+				for _, panel in ipairs(col) do
+					if panel.rows then
+						for _, row in ipairs(panel.rows) do
+							fn(row)
+						end
+					else
+						for _, st in ipairs(panel.subtabs) do
+							for _, row in ipairs(st.rows) do
+								fn(row)
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- Puts every value the menu can edit back into what the spec allows (a hand-edited save file can hold anything).
+	local function validate(cfg, defaults)
+		local function fix(path, check)
+			local cur = getPath(cfg, path)
+			if not check(cur) then
+				setPath(cfg, path, deepCopy(getPath(defaults, path)))
+			end
+		end
+		local function isBind(v)
+			return type(v) == "table" and type(v.type) == "string" and type(v.key) == "string" and string.match(v.key, "^%w+$") ~= nil
+		end
+		eachRow(function(row)
+			if row.k == "check" then
+				fix(row.path, function(v)
+					return type(v) == "boolean"
+				end)
+				for _, sw in ipairs(row.sw or {}) do
+					fix(sw.path, isHex)
+					if sw.op then
+						fix(sw.op, function(v)
+							return type(v) == "number" and v >= 0 and v <= 1
+						end)
+					end
+				end
+				if row.bind then
+					fix(row.bind, isBind)
+				end
+			elseif row.k == "slider" or row.k == "num" then
+				fix(row.path, function(v)
+					return type(v) == "number" and v == v and math.abs(v) < 1e6
+				end)
+			elseif row.k == "enum" then
+				fix(row.path, function(v)
+					for _, o in ipairs(row.options) do
+						if o == v then
+							return true
+						end
+					end
+					return false
+				end)
+			elseif row.k == "color" then
+				fix(row.path, isHex)
+				if row.op then
+					fix(row.op, function(v)
+						return type(v) == "number" and v >= 0 and v <= 1
+					end)
+				end
+			elseif row.k == "bind" then
+				fix(row.path, isBind)
+			elseif row.k == "key" then
+				fix(row.path, function(v)
+					return type(v) == "string" and string.match(v, "^%w+$") ~= nil
+				end)
+			end
+		end)
+		-- Activation modes must be one of the four the script understands.
+		local modes = { Hold = true, Toggle = true, Always = true, Click = true }
+		eachRow(function(row)
+			local bindPath = (row.k == "bind" and row.path) or row.bind
+			if bindPath then
+				local node = getPath(cfg, bindPath)
+				if type(node) == "table" and not modes[node.type] then
+					node.type = getPath(defaults, bindPath).type
+				end
+			end
+		end)
+	end
+
+	-- ------------------------------------------------------------ saved settings (executor file, optional)
+	local defaults = deepCopy(state.cfg)
+	local function readSaved()
+		if not (type(isfile) == "function" and type(readfile) == "function") then
+			return
+		end
+		local okExists, exists = pcall(isfile, SAVE_FILE)
+		if not okExists or not exists then
+			return
+		end
+		local okRead, text = pcall(readfile, SAVE_FILE)
+		if not okRead or type(text) ~= "string" then
+			return
+		end
+		local okJson, data = pcall(HttpService.JSONDecode, HttpService, text)
+		if not okJson or type(data) ~= "table" then
+			warn("[panel] menu: saved settings are not valid JSON, ignored")
+			return
+		end
+		mergeInto(state.cfg, data)
+		validate(state.cfg, defaults)
+		print("[panel] menu: loaded saved settings from " .. SAVE_FILE)
+	end
+
+	local function writeSaved()
+		if not (type(writefile) == "function") then
+			return
+		end
+		local okEnc, text = pcall(HttpService.JSONEncode, HttpService, state.cfg)
+		if okEnc then
+			pcall(writefile, SAVE_FILE, text)
+		end
+	end
+
+	readSaved()
+
+	-- ------------------------------------------------------------ applying changes
+	local refreshers = {}
+	local pendingAt = nil
+
+	local function commit(path, value)
+		if setPath(state.cfg, path, value) then
+			pendingAt = os.clock()
+		end
+	end
+
+	local function applyNow()
+		pendingAt = nil
+		state.version = state.version + 1
+		env.resetTransient()
+		writeSaved()
+	end
+
+	local function refreshAll()
+		for _, fn in ipairs(refreshers) do
+			fn()
+		end
+	end
+
+	-- ------------------------------------------------------------ Instance helpers
+	local function new(class, props, parent)
+		local inst = Instance.new(class)
+		for k, v in pairs(props or {}) do
+			inst[k] = v
+		end
+		if parent then
+			inst.Parent = parent
+		end
+		return inst
+	end
+
+	local function stroke(inst, color, thickness)
+		return new("UIStroke", { Color = color or C.line, Thickness = thickness or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, inst)
+	end
+
+	local function pad(inst, l, t, r, b)
+		return new("UIPadding", {
+			PaddingLeft = UDim.new(0, l),
+			PaddingTop = UDim.new(0, t),
+			PaddingRight = UDim.new(0, r or l),
+			PaddingBottom = UDim.new(0, b or t),
+		}, inst)
+	end
+
+	local function vlist(inst, gap)
+		return new("UIListLayout", { FillDirection = Enum.FillDirection.Vertical, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, gap or 4) }, inst)
+	end
+
+	local function label(parent, text, props)
+		local p = {
+			BackgroundTransparency = 1,
+			Text = text,
+			TextColor3 = C.text,
+			Font = FONT,
+			TextSize = TEXT_SIZE,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			Size = UDim2.new(1, 0, 0, 16),
+		}
+		for k, v in pairs(props or {}) do
+			p[k] = v
+		end
+		return new("TextLabel", p, parent)
+	end
+
+	local function button(parent, text, props)
+		local p = {
+			AutoButtonColor = false,
+			BackgroundColor3 = C.field,
+			BorderSizePixel = 0,
+			Text = text,
+			TextColor3 = C.text,
+			Font = FONT,
+			TextSize = TEXT_SIZE,
+		}
+		for k, v in pairs(props or {}) do
+			p[k] = v
+		end
+		return new("TextButton", p, parent)
+	end
+
+	-- ------------------------------------------------------------ ScreenGui
+	local function makeGui()
+		local gui = Instance.new("ScreenGui")
+		gui.Name = "rbx-panel-menu"
+		gui.ResetOnSpawn = false
+		gui.IgnoreGuiInset = true
+		gui.DisplayOrder = 2147483000
+		gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+		if syn and type(syn.protect_gui) == "function" then
+			pcall(syn.protect_gui, gui)
+		end
+		local parents = {}
+		if type(gethui) == "function" then
+			parents[#parents + 1] = function()
+				return gethui()
+			end
+		end
+		parents[#parents + 1] = function()
+			return game:GetService("CoreGui")
+		end
+		parents[#parents + 1] = function()
+			return LocalPlayer:WaitForChild("PlayerGui", 5)
+		end
+		for _, get in ipairs(parents) do
+			local okGet, target = pcall(get)
+			if okGet and target then
+				local okSet = pcall(function()
+					gui.Parent = target
+				end)
+				if okSet and gui.Parent then
+					return gui
+				end
+			end
+		end
+		return nil
+	end
+
+	local gui = makeGui()
+	if not gui then
+		warn("[panel] menu: no place to put the window (gethui, CoreGui and PlayerGui all failed)")
+		return nil
+	end
+
+	-- ------------------------------------------------------------ popups (one at a time) and tooltips
+	local overlay = new("Frame", { Name = "Overlay", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0), ZIndex = 100 }, gui)
+	local popup = nil -- { blocker, frame }
+
+	local function closePopup()
+		if popup then
+			popup.blocker:Destroy()
+			popup.frame:Destroy()
+			popup = nil
+		end
+	end
+
+	-- build(frame) fills the popup and returns its size in pixels. The popup opens under `anchor`, kept inside the screen.
+	local function openPopup(anchor, build)
+		closePopup()
+		local blocker = button(overlay, "", { Name = "Blocker", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0), ZIndex = 100 })
+		local frame = new("Frame", { Name = "Popup", BackgroundColor3 = C.panel, BorderSizePixel = 0, ZIndex = 101 }, overlay)
+		stroke(frame, C.line)
+		local w, h = build(frame)
+		local screen = gui.AbsoluteSize
+		local x = anchor.AbsolutePosition.X
+		local y = anchor.AbsolutePosition.Y + anchor.AbsoluteSize.Y + 4
+		x = math.max(4, math.min(x, screen.X - w - 4))
+		if y + h > screen.Y - 4 then
+			y = math.max(4, anchor.AbsolutePosition.Y - h - 4)
+		end
+		frame.Size = UDim2.fromOffset(w, h)
+		frame.Position = UDim2.fromOffset(x, y)
+		blocker.Activated:Connect(closePopup)
+		popup = { blocker = blocker, frame = frame }
+	end
+
+	local tip = new("TextLabel", {
+		Name = "Tooltip", Visible = false, BackgroundColor3 = C.bg, BorderSizePixel = 0, TextColor3 = C.text, Font = FONT, TextSize = 11,
+		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 120, Size = UDim2.fromOffset(240, 20),
+	}, overlay)
+	stroke(tip, C.line)
+	pad(tip, 6, 4)
+
+	local function attachTip(inst, text)
+		inst.MouseEnter:Connect(function()
+			tip.Text = text
+			local lines = math.ceil(#text / 38)
+			tip.Size = UDim2.fromOffset(240, 12 * lines + 10)
+			local m = UserInputService:GetMouseLocation()
+			tip.Position = UDim2.fromOffset(m.X + 12, m.Y + 12)
+			tip.Visible = true
+		end)
+		inst.MouseLeave:Connect(function()
+			tip.Visible = false
+		end)
+	end
+
+	-- ------------------------------------------------------------ drag handling shared by sliders and the window
+	local activeDrag = nil -- function(mouseX, mouseY) called on mouse movement while a drag is active
+
+	connections[#connections + 1] = UserInputService.InputChanged:Connect(function(input)
+		if activeDrag and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local m = UserInputService:GetMouseLocation()
+			activeDrag(m.X, m.Y)
+		end
+	end)
+
+	connections[#connections + 1] = UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			activeDrag = nil
+		end
+	end)
+
+	local function isPrimary(input)
+		return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
+	end
+
+	-- ------------------------------------------------------------ slider (track only; the caller shows the number)
+	-- Returns { frame, set(value) }. onChange(value) gets snapped values.
+	local function sliderTrack(parent, lo, hi, step, value, onChange)
+		local track = new("TextButton", {
+			Name = "Track", AutoButtonColor = false, Text = "", BackgroundColor3 = C.track, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 8),
+		}, parent)
+		local fill = new("Frame", { Name = "Fill", BackgroundColor3 = C.accent, BorderSizePixel = 0, Size = UDim2.new(0, 0, 1, 0) }, track)
+		local cur = value
+		local self = { frame = track }
+
+		local function paint()
+			local span = hi - lo
+			local f = span > 0 and (cur - lo) / span or 0
+			fill.Size = UDim2.new(math.max(0, math.min(1, f)), 0, 1, 0)
+		end
+
+		function self.set(v)
+			cur = math.max(lo, math.min(hi, v))
+			paint()
+		end
+
+		function self.range(newLo, newHi)
+			lo, hi = newLo, newHi
+			paint()
+		end
+
+		local function fromMouse(x)
+			local w = track.AbsoluteSize.X
+			if w <= 0 then
+				return
+			end
+			local f = math.max(0, math.min(1, (x - track.AbsolutePosition.X) / w))
+			local v = snap(lo + f * (hi - lo), lo, hi, step)
+			if v ~= cur then
+				cur = v
+				paint()
+				onChange(v)
+			end
+		end
+
+		track.InputBegan:Connect(function(input)
+			if isPrimary(input) then
+				fromMouse(UserInputService:GetMouseLocation().X)
+				activeDrag = function(x)
+					fromMouse(x)
+				end
+			end
+		end)
+		paint()
+		return self
+	end
+
+	-- ------------------------------------------------------------ key listening
+	local listening = nil -- { cancel = function }
+
+	local function stopListening()
+		if listening then
+			local l = listening
+			listening = nil
+			state.uiListening = false
+			l.conn:Disconnect()
+			l.poll:Disconnect()
+			l.done()
+		end
+	end
+
+	-- Next key or mouse button becomes the binding. Esc or a left click cancels (like the web editor); right click = MouseButton2,
+	-- middle click = MouseButton3, side buttons = MouseButton4 / 5 (read with iskeypressed, so only when the executor supports it).
+	local function listenKey(onBound, onDone)
+		stopListening()
+		state.uiListening = true
+		local startedAt = os.clock()
+		local prevSide = {}
+		if caps.sideButtons then
+			for name, vk in pairs(env.SIDE_BUTTON_VK) do
+				prevSide[name] = env.vkDown(vk)
+			end
+		end
+		local conn = UserInputService.InputBegan:Connect(function(input)
+			if os.clock() - startedAt < 0.05 then
+				return
+			end
+			local t = input.UserInputType
+			if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+				stopListening()
+			elseif t == Enum.UserInputType.MouseButton2 then
+				onBound("MouseButton2")
+				stopListening()
+			elseif t == Enum.UserInputType.MouseButton3 then
+				onBound("MouseButton3")
+				stopListening()
+			elseif input.KeyCode == Enum.KeyCode.Escape then
+				stopListening()
+			elseif input.KeyCode ~= Enum.KeyCode.Unknown then
+				local name = input.KeyCode.Name
+				if string.match(name, "^%w+$") then
+					onBound(name)
+				end
+				stopListening()
+			end
+		end)
+		local poll = RunService.Heartbeat:Connect(function()
+			if caps.sideButtons then
+				for name, vk in pairs(env.SIDE_BUTTON_VK) do
+					local down = env.vkDown(vk)
+					if down and not prevSide[name] then
+						onBound(name)
+						stopListening()
+						return
+					end
+					prevSide[name] = down
+				end
+			end
+		end)
+		listening = { conn = conn, poll = poll, done = onDone }
+	end
+
+	-- ------------------------------------------------------------ controls
+	local MODES = { "Hold", "Toggle", "Always", "Click" }
+
+	-- Key button (+ mode chip when withMode). path points at a { type, key } node, or at a plain key string when withMode is false.
+	local function keyControl(parent, path, withMode)
+		local box = new("Frame", { Name = "Bind", BackgroundTransparency = 1, Size = UDim2.fromOffset(withMode and 96 or 64, 18), ZIndex = 3 }, parent)
+		new("UIListLayout", {
+			FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4),
+			HorizontalAlignment = Enum.HorizontalAlignment.Right,
+		}, box)
+		local chip
+		if withMode then
+			chip = new("TextLabel", {
+				Name = "Mode", LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.fromOffset(40, 18), Text = "", TextColor3 = C.muted,
+				Font = FONT, TextSize = 10, ZIndex = 3,
+			}, box)
+		end
+		local btn = button(box, "", { Name = "Key:" .. path, LayoutOrder = 2, Size = UDim2.fromOffset(52, 18), ZIndex = 3, BackgroundColor3 = C.box, TextSize = 11 })
+
+		local function node()
+			return getPath(state.cfg, path)
+		end
+		local function keyName()
+			local n = node()
+			return withMode and n.key or n
+		end
+		local function paint()
+			if listening and listening.btn == btn then
+				btn.Text = "..."
+			else
+				btn.Text = displayKey(keyName())
+			end
+			if chip then
+				chip.Text = node().type
+			end
+		end
+
+		btn.Activated:Connect(function()
+			closePopup()
+			listenKey(function(name)
+				if withMode then
+					commit(path .. ".key", name)
+				else
+					commit(path, name)
+				end
+			end, paint)
+			listening.btn = btn
+			paint()
+		end)
+
+		if withMode then
+			btn.MouseButton2Click:Connect(function()
+				if listening then
+					return
+				end
+				openPopup(btn, function(frame)
+					vlist(frame, 0)
+					for _, mode in ipairs(MODES) do
+						local item = button(frame, mode, { Name = "Mode:" .. mode, Size = UDim2.new(1, 0, 0, 22), ZIndex = 102, BackgroundColor3 = C.panel })
+						if node().type == mode then
+							item.TextColor3 = C.accent
+							item.Font = FONT_BOLD
+						end
+						item.Activated:Connect(function()
+							commit(path .. ".type", mode)
+							closePopup()
+							paint()
+						end)
+					end
+					return 84, 88
+				end)
+			end)
+		end
+
+		refreshers[#refreshers + 1] = paint
+		paint()
+		return box
+	end
+
+	local function colorSwatch(parent, path, opPath, title)
+		local sw = button(parent, "", { Name = "Swatch:" .. path, Size = UDim2.fromOffset(18, 18), ZIndex = 3, BackgroundColor3 = C.box })
+		stroke(sw, C.line)
+		local function paint()
+			sw.BackgroundColor3 = hexToColor3(getPath(state.cfg, path))
+			if opPath then
+				sw.BackgroundTransparency = 1 - math.max(0, math.min(1, getPath(state.cfg, opPath)))
+			end
+		end
+		sw.Activated:Connect(function()
+			openPopup(sw, function(frame)
+				pad(frame, 8, 8)
+				vlist(frame, 6)
+				label(frame, title, { TextColor3 = C.muted, TextSize = 11, ZIndex = 102 })
+				local r, g, b = hexParts(getPath(state.cfg, path))
+				local hexBox = new("TextBox", {
+					Name = "Hex", BackgroundColor3 = C.field, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 22), Text = getPath(state.cfg, path),
+					TextColor3 = C.text, Font = FONT, TextSize = TEXT_SIZE, ClearTextOnFocus = false, ZIndex = 102,
+				}, frame)
+				local sliders = {}
+				local function push()
+					local hex = rgbToHex(r, g, b)
+					hexBox.Text = hex
+					commit(path, hex)
+					paint()
+				end
+				local function channel(name, getv, setv)
+					local row = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22), ZIndex = 102 }, frame)
+					label(row, name, { Size = UDim2.fromOffset(14, 22), TextColor3 = C.muted, ZIndex = 102 })
+					local holder = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(20, 7), Size = UDim2.new(1, -20, 0, 8), ZIndex = 102 }, row)
+					local s = sliderTrack(holder, 0, 255, 1, getv(), function(v)
+						setv(v)
+						push()
+					end)
+					s.frame.ZIndex = 102
+					return s
+				end
+				sliders.r = channel("R", function() return r end, function(v) r = v end)
+				sliders.g = channel("G", function() return g end, function(v) g = v end)
+				sliders.b = channel("B", function() return b end, function(v) b = v end)
+				local height = 8 + 16 + 6 + 22 + 6 + 3 * (22 + 6) + 8
+				if opPath then
+					local row = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22), ZIndex = 102 }, frame)
+					label(row, "A", { Size = UDim2.fromOffset(14, 22), TextColor3 = C.muted, ZIndex = 102 })
+					local holder = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(20, 7), Size = UDim2.new(1, -20, 0, 8), ZIndex = 102 }, row)
+					local s = sliderTrack(holder, 0, 1, 0.01, getPath(state.cfg, opPath), function(v)
+						commit(opPath, v)
+						paint()
+					end)
+					s.frame.ZIndex = 102
+					height = height + 28
+				end
+				hexBox.FocusLost:Connect(function()
+					local text = hexBox.Text
+					if string.sub(text, 1, 1) ~= "#" then
+						text = "#" .. text
+					end
+					if isHex(text) then
+						r, g, b = hexParts(text)
+						sliders.r.set(r)
+						sliders.g.set(g)
+						sliders.b.set(b)
+						push()
+					else
+						hexBox.Text = rgbToHex(r, g, b)
+					end
+				end)
+				return 200, height
+			end)
+		end)
+		refreshers[#refreshers + 1] = paint
+		paint()
+		return sw
+	end
+
+	-- ------------------------------------------------------------ rows
+	local ROW_H = 24
+
+	local function rowFrame(parent, h, order)
+		return new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, h), LayoutOrder = order }, parent)
+	end
+
+	local function buildCheck(parent, row, order)
+		local f = rowFrame(parent, ROW_H, order)
+		local hit = button(f, "", { Name = "Row:" .. row.path, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0), ZIndex = 1 })
+		local box = new("Frame", { BackgroundColor3 = C.box, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 4), Size = UDim2.fromOffset(16, 16), ZIndex = 2 }, f)
+		stroke(box, C.line)
+		local mark = new("Frame", { Name = "Mark", BackgroundColor3 = C.accent, BorderSizePixel = 0, Position = UDim2.fromOffset(4, 4), Size = UDim2.fromOffset(8, 8), ZIndex = 3 }, box)
+		local text = label(f, row.label, {
+			Position = UDim2.fromOffset(24, 0), Size = UDim2.new(1, -24, 1, 0), ZIndex = 2,
+			TextColor3 = row.tone == "warn" and C.warn or C.text, TextTruncate = Enum.TextTruncate.AtEnd,
+		})
+		if row.help then
+			local q = button(f, "?", { BackgroundTransparency = 1, TextColor3 = C.muted, Size = UDim2.fromOffset(14, 16), Position = UDim2.fromOffset(24 + #row.label * 7 + 4, 4), ZIndex = 4, TextSize = 11 })
+			attachTip(q, row.help)
+		end
+		-- Controls on the right (swatches, then the key), right-aligned.
+		local count = #(row.sw or {}) + (row.bind and 1 or 0)
+		if count > 0 then
+			local right = new("Frame", { Name = "Right", BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(60 * #(row.sw or {}) + (row.bind and 100 or 0), 20), ZIndex = 3 }, f)
+			new("UIListLayout", {
+				FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6),
+				HorizontalAlignment = Enum.HorizontalAlignment.Right, VerticalAlignment = Enum.VerticalAlignment.Center,
+			}, right)
+			for i, sw in ipairs(row.sw or {}) do
+				local s = colorSwatch(right, sw.path, sw.op, sw.label)
+				s.LayoutOrder = i
+			end
+			if row.bind then
+				local k = keyControl(right, row.bind, true)
+				k.LayoutOrder = 100
+			end
+			text.Size = UDim2.new(1, -(24 + 22 * #(row.sw or {}) + (row.bind and 110 or 0)), 1, 0)
+		end
+		local function paint()
+			mark.Visible = getPath(state.cfg, row.path) == true
+		end
+		hit.Activated:Connect(function()
+			closePopup()
+			commit(row.path, not (getPath(state.cfg, row.path) == true))
+			paint()
+		end)
+		refreshers[#refreshers + 1] = paint
+		paint()
+	end
+
+	local function buildSlider(parent, row, order)
+		local f = rowFrame(parent, 34, order)
+		local value = getPath(state.cfg, row.path)
+		local lo = math.min(row.min, value)
+		local hi = math.max(row.max, value)
+		local decimals = decimalsOf(row.step)
+		local fmt = "%." .. decimals .. "f"
+		label(f, row.label, { Size = UDim2.new(1, -60, 0, 16) })
+		local out = label(f, string.format(fmt, value), { Name = "Value", Size = UDim2.new(0, 60, 0, 16), Position = UDim2.new(1, -60, 0, 0), TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = C.muted })
+		local holder = new("Frame", { Name = "Row:" .. row.path, BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 22), Size = UDim2.new(1, 0, 0, 8) }, f)
+		local s = sliderTrack(holder, lo, hi, row.step, value, function(v)
+			out.Text = string.format(fmt, v)
+			commit(row.path, v)
+		end)
+		refreshers[#refreshers + 1] = function()
+			local v = getPath(state.cfg, row.path)
+			lo, hi = math.min(row.min, v), math.max(row.max, v)
+			s.range(lo, hi)
+			s.set(v)
+			out.Text = string.format(fmt, v)
+		end
+	end
+
+	local function buildEnum(parent, row, order)
+		local f = rowFrame(parent, 44, order)
+		label(f, row.label, { Size = UDim2.new(1, 0, 0, 16) })
+		local btn = button(f, "", { Name = "Row:" .. row.path, Position = UDim2.fromOffset(0, 18), Size = UDim2.new(1, 0, 0, 22), TextXAlignment = Enum.TextXAlignment.Left })
+		pad(btn, 8, 0)
+		stroke(btn, C.line)
+		local function paint()
+			btn.Text = tostring(getPath(state.cfg, row.path))
+		end
+		btn.Activated:Connect(function()
+			openPopup(btn, function(frame)
+				vlist(frame, 0)
+				for _, option in ipairs(row.options) do
+					local item = button(frame, option, { Name = "Option:" .. option, Size = UDim2.new(1, 0, 0, 22), ZIndex = 102, BackgroundColor3 = C.panel })
+					if getPath(state.cfg, row.path) == option then
+						item.TextColor3 = C.accent
+						item.Font = FONT_BOLD
+					end
+					item.Activated:Connect(function()
+						commit(row.path, option)
+						closePopup()
+						paint()
+					end)
+				end
+				return math.max(120, btn.AbsoluteSize.X), 22 * #row.options
+			end)
+		end)
+		refreshers[#refreshers + 1] = paint
+		paint()
+	end
+
+	local function buildColor(parent, row, order)
+		local f = rowFrame(parent, ROW_H, order)
+		label(f, row.label, { Size = UDim2.new(1, -30, 1, 0) })
+		local sw = colorSwatch(f, row.path, row.op, row.label)
+		sw.AnchorPoint = Vector2.new(1, 0.5)
+		sw.Position = UDim2.new(1, 0, 0.5, 0)
+	end
+
+	local function buildBind(parent, row, order)
+		local f = rowFrame(parent, ROW_H, order)
+		label(f, row.label, { Size = UDim2.new(1, -110, 1, 0) })
+		local k = keyControl(f, row.path, true)
+		k.AnchorPoint = Vector2.new(1, 0.5)
+		k.Position = UDim2.new(1, 0, 0.5, 0)
+	end
+
+	local function buildKey(parent, row, order)
+		local f = rowFrame(parent, ROW_H, order)
+		label(f, row.label, { Size = UDim2.new(1, -80, 1, 0) })
+		local k = keyControl(f, row.path, false)
+		k.AnchorPoint = Vector2.new(1, 0.5)
+		k.Position = UDim2.new(1, 0, 0.5, 0)
+	end
+
+	local function buildNum(parent, row, order)
+		local f = rowFrame(parent, ROW_H, order)
+		label(f, row.label, { Size = UDim2.new(1, -90, 1, 0) })
+		local box = new("TextBox", {
+			Name = "Row:" .. row.path, BackgroundColor3 = C.field, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0),
+			Size = UDim2.fromOffset(80, 20), TextColor3 = C.text, Font = FONT, TextSize = TEXT_SIZE, ClearTextOnFocus = false,
+		}, f)
+		local function paint()
+			box.Text = tostring(getPath(state.cfg, row.path))
+		end
+		box.FocusLost:Connect(function()
+			local n = tonumber(box.Text)
+			if n and n == n and math.abs(n) < 1e6 then
+				commit(row.path, n)
+			end
+			paint()
+		end)
+		refreshers[#refreshers + 1] = paint
+		paint()
+	end
+
+	local BUILDERS = {
+		check = buildCheck, slider = buildSlider, enum = buildEnum, color = buildColor, bind = buildBind, key = buildKey, num = buildNum,
+	}
+
+	local function buildRows(parent, rows)
+		for i, row in ipairs(rows) do
+			local builder = BUILDERS[row.k]
+			if builder then
+				builder(parent, row, i)
+			end
+		end
+	end
+
+	-- ------------------------------------------------------------ panels
+	local function buildPanel(parent, spec, order)
+		local card = new("Frame", { Name = "Panel:" .. spec.path, BackgroundColor3 = C.panel, BorderSizePixel = 0, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 0), LayoutOrder = order }, parent)
+		stroke(card, C.line)
+		vlist(card, 0)
+		local head = button(card, "", { Name = "Head", BackgroundColor3 = C.panel, Size = UDim2.new(1, 0, 0, 26), LayoutOrder = 1, TextXAlignment = Enum.TextXAlignment.Left })
+		local title = label(head, spec.title, { Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -30, 1, 0), Font = FONT_BOLD, TextColor3 = C.accent })
+		local chev = label(head, "v", { Position = UDim2.new(1, -20, 0, 0), Size = UDim2.fromOffset(14, 26), TextColor3 = C.muted, TextXAlignment = Enum.TextXAlignment.Center })
+		local body = new("Frame", { Name = "Body", BackgroundTransparency = 1, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 0), LayoutOrder = 2 }, card)
+		pad(body, 10, 4, 10, 10)
+		vlist(body, 6)
+		head.Activated:Connect(function()
+			body.Visible = not body.Visible
+			chev.Text = body.Visible and "v" or ">"
+		end)
+
+		local function hintLabel(parent2, text, order2)
+			local l = label(parent2, text, { TextColor3 = C.muted, TextSize = 11, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 0), LayoutOrder = order2 })
+			return l
+		end
+
+		if spec.hint then
+			hintLabel(body, spec.hint, 1)
+		end
+		if spec.subtabs then
+			local bar = new("Frame", { Name = "SubTabs", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22), LayoutOrder = 2 }, body)
+			new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, bar)
+			local pages = {}
+			local buttons = {}
+			local function pick(i)
+				for j, page in ipairs(pages) do
+					page.Visible = j == i
+					buttons[j].BackgroundColor3 = j == i and C.box or C.field
+					buttons[j].TextColor3 = j == i and C.accent or C.muted
+				end
+			end
+			for i, st in ipairs(spec.subtabs) do
+				local b = button(bar, st.name, { Name = "SubTab:" .. st.name, LayoutOrder = i, Size = UDim2.new(1 / #spec.subtabs, -2, 1, 0), TextSize = 11 })
+				buttons[i] = b
+				local page = new("Frame", { Name = "Page:" .. st.name, BackgroundTransparency = 1, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 0), LayoutOrder = 10 + i, Visible = false }, body)
+				vlist(page, 6)
+				if st.hint then
+					hintLabel(page, st.hint, 0)
+				end
+				buildRows(page, st.rows)
+				pages[i] = page
+				b.Activated:Connect(function()
+					closePopup()
+					pick(i)
+				end)
+			end
+			pick(1)
+		else
+			local rowsHolder = new("Frame", { BackgroundTransparency = 1, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 0), LayoutOrder = 3 }, body)
+			vlist(rowsHolder, 6)
+			buildRows(rowsHolder, spec.rows)
+		end
+	end
+
+	-- ------------------------------------------------------------ window
+	local WIN_W, WIN_H = 700, 500
+	local win = new("Frame", {
+		Name = "Window", BackgroundColor3 = C.bg, BorderSizePixel = 0, Size = UDim2.fromOffset(WIN_W, WIN_H),
+		Position = UDim2.new(0.5, -WIN_W / 2, 0.5, -WIN_H / 2),
+	}, gui)
+	stroke(win, C.line)
+
+	local top = new("Frame", { Name = "TopBar", BackgroundColor3 = C.panel, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 30) }, win)
+	label(top, "panel", { Position = UDim2.fromOffset(12, 0), Size = UDim2.fromOffset(60, 30), Font = FONT_BOLD, TextColor3 = C.accent, TextSize = 14 })
+	label(top, "Interface", { Position = UDim2.fromOffset(60, 0), Size = UDim2.fromOffset(80, 30), TextColor3 = C.muted })
+	local status = label(top, "", { Name = "Status", Position = UDim2.new(1, -300, 0, 0), Size = UDim2.fromOffset(150, 30), TextColor3 = C.muted, TextXAlignment = Enum.TextXAlignment.Right, TextSize = 11 })
+
+	local dragOffset = nil
+	top.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			local m = UserInputService:GetMouseLocation()
+			dragOffset = Vector2.new(m.X - win.AbsolutePosition.X, m.Y - win.AbsolutePosition.Y)
+			activeDrag = function(x, y)
+				if dragOffset then
+					win.Position = UDim2.fromOffset(x - dragOffset.X, y - dragOffset.Y)
+				end
+			end
+		end
+	end)
+
+	local resetBtn = button(top, "Reset", { Name = "Reset", Size = UDim2.fromOffset(52, 20), Position = UDim2.new(1, -140, 0.5, -10), BackgroundColor3 = C.box, TextSize = 11 })
+	local unloadBtn = button(top, "Unload", { Name = "Unload", Size = UDim2.fromOffset(56, 20), Position = UDim2.new(1, -84, 0.5, -10), BackgroundColor3 = C.box, TextSize = 11, TextColor3 = C.bad })
+	local closeBtn = button(top, "x", { Name = "Close", Size = UDim2.fromOffset(22, 20), Position = UDim2.new(1, -24, 0.5, -10), BackgroundColor3 = C.box })
+
+	local tabBar = new("Frame", { Name = "Tabs", BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 38), Size = UDim2.new(1, -20, 0, 26) }, win)
+	new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, tabBar)
+
+	local content = new("Frame", { Name = "Content", BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 70), Size = UDim2.new(1, -20, 1, -80), ClipsDescendants = true }, win)
+
+	local tabButtons, tabPages = {}, {}
+
+	local function selectTab(i)
+		closePopup()
+		for j, page in ipairs(tabPages) do
+			page.Visible = j == i
+			tabButtons[j].BackgroundColor3 = j == i and C.box or C.field
+			tabButtons[j].TextColor3 = j == i and C.accent or C.muted
+		end
+	end
+
+	for i, tab in ipairs(SPEC.tabs) do
+		local b = button(tabBar, tab.label, { Name = "Tab:" .. tab.id, LayoutOrder = i, Size = UDim2.fromOffset(96, 26), TextSize = 12 })
+		tabButtons[i] = b
+		local page = new("ScrollingFrame", {
+			Name = "Page:" .. tab.id, BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.new(1, 0, 1, 0), Visible = false,
+			CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 4, ScrollingDirection = Enum.ScrollingDirection.Y,
+		}, content)
+		local cols = #tab.columns
+		local layout = new("Frame", { Name = "Columns", BackgroundTransparency = 1, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, -8, 0, 0) }, page)
+		new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, layout)
+		for ci, colPanels in ipairs(tab.columns) do
+			local col = new("Frame", { Name = "Col" .. ci, BackgroundTransparency = 1, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1 / cols, -8 * (cols - 1) / cols, 0, 0), LayoutOrder = ci }, layout)
+			vlist(col, 8)
+			for pi, panelSpec in ipairs(colPanels) do
+				buildPanel(col, panelSpec, pi)
+			end
+		end
+		tabPages[i] = page
+		b.Activated:Connect(function()
+			selectTab(i)
+		end)
+	end
+	selectTab(1)
+
+	-- ------------------------------------------------------------ top bar buttons
+	closeBtn.Activated:Connect(function()
+		closePopup()
+		gui.Enabled = false
+	end)
+
+	resetBtn.Activated:Connect(function()
+		closePopup()
+		mergeInto(state.cfg, defaults)
+		refreshAll()
+		pendingAt = os.clock()
+		status.Text = "defaults restored"
+	end)
+
+	unloadBtn.Activated:Connect(function()
+		env.unload("menu")
+	end)
+
+	-- Menu key and the debounce of applying changes.
+	connections[#connections + 1] = UserInputService.InputBegan:Connect(function(input)
+		if state.uiListening or UserInputService:GetFocusedTextBox() ~= nil then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.Keyboard and TOGGLE_KEYS[input.KeyCode.Name] then
+			closePopup()
+			gui.Enabled = not gui.Enabled
+		end
+	end)
+
+	connections[#connections + 1] = RunService.Heartbeat:Connect(function()
+		if pendingAt and os.clock() - pendingAt >= APPLY_DELAY then
+			applyNow()
+			status.Text = "applied"
+		end
+	end)
+
+	state.unloadHooks = state.unloadHooks or {}
+	state.unloadHooks[#state.unloadHooks + 1] = function()
+		stopListening()
+		closePopup()
+		gui:Destroy()
+	end
+
+	print("[panel] menu ready. Toggle it with RightShift or Insert. Settings are saved to "
+		.. ((type(writefile) == "function") and SAVE_FILE or "(nowhere: this executor has no writefile)"))
+	return { gui = gui, window = win, selectTab = selectTab, commit = commit, applyNow = applyNow, validate = validate, mergeInto = mergeInto }
+end
+
+			end)()
+			createMenu({
+				state = state,
+				caps = caps,
+				connections = connections,
+				resetTransient = resetTransient,
+				unload = unload,
+				vkDown = vkDown,
+				SIDE_BUTTON_VK = SIDE_BUTTON_VK,
+				HttpService = HttpService,
+				UserInputService = UserInputService,
+				RunService = RunService,
+				LocalPlayer = LocalPlayer,
+			})
+		end)
+	end
 else
 	task.spawn(function()
 		local failures = 0
