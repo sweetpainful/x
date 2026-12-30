@@ -83,7 +83,7 @@ local EMBEDDED_CONFIG = [==[
         }
       },
       "hitLocation": {
-        "part": "Closest Point",
+        "part": "Closest Part",
         "closestPoint": {
           "scale": 0.3
         }
@@ -653,7 +653,6 @@ end
 
 -- ---------------------------------------------------------------- entities / targeting
 
-local BODY_PARTS = { "Head", "UpperTorso", "Torso", "HumanoidRootPart" }
 
 local function validEntity(ent)
 	return ent ~= nil
@@ -758,18 +757,44 @@ local function highlightedTarget()
 	return nil
 end
 
-local function aimPart(ent, hitLocation, origin)
-	local want = hitLocation.part
-	if want ~= "Closest Point" then
-		local p = ent.model:FindFirstChild(want)
+-- Aim-at choices -> part names to try in order (R15 first, then R6). Closest Part looks at every part in CLOSEST_PARTS.
+local CLOSEST_PART = "Closest Part"
+local AIM_GROUPS = {
+	["Head"] = { "Head" },
+	["Body"] = { "UpperTorso", "Torso", "LowerTorso" },
+	["Left Leg"] = { "LeftUpperLeg", "Left Leg" },
+	["Right Leg"] = { "RightUpperLeg", "Right Leg" },
+	["Left Arm"] = { "LeftUpperArm", "Left Arm" },
+	["Right Arm"] = { "RightUpperArm", "Right Arm" },
+}
+local CLOSEST_PARTS = {
+	"Head", "UpperTorso", "LowerTorso", "Torso",
+	"LeftUpperArm", "LeftLowerArm", "LeftHand", "RightUpperArm", "RightLowerArm", "RightHand",
+	"LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "RightUpperLeg", "RightLowerLeg", "RightFoot",
+	"Left Arm", "Right Arm", "Left Leg", "Right Leg",
+}
+
+local function firstPart(model, names)
+	for _, name in ipairs(names) do
+		local p = model:FindFirstChild(name)
 		if p and p:IsA("BasePart") then
 			return p
 		end
-		return ent.root
+	end
+	return nil
+end
+
+-- origin: the screen point distances are measured from (the cursor by default).
+local function aimPart(ent, hitLocation, origin)
+	local want = hitLocation.part
+	if want ~= CLOSEST_PART then
+		local group = AIM_GROUPS[want]
+		local p = group and firstPart(ent.model, group) or firstPart(ent.model, { want })
+		return p or ent.root
 	end
 	local m = origin or UserInputService:GetMouseLocation()
 	local best, bestD
-	for _, name in ipairs(BODY_PARTS) do
+	for _, name in ipairs(CLOSEST_PARTS) do
 		local p = ent.model:FindFirstChild(name)
 		if p and p:IsA("BasePart") then
 			local v, on = Camera:WorldToViewportPoint(p.Position)
@@ -2780,7 +2805,7 @@ if STANDALONE then
 -- It edits state.cfg in place; the features of main.lua read state.cfg every frame, so changes are live.
 -- Plain Lua 5.1 syntax (no Luau-only syntax) so it parses in any executor.
 
-local SPEC_JSON = [==[{"tabs":[{"id":"main","label":"General","columns":[[{"path":"main.selection","title":"Target Selection","hint":"Automatic picks the target for you. Manual locks one with the lock key.","rows":[{"k":"key","path":"main.selection.targetKey","label":"Lock key (Manual mode)"},{"k":"enum","path":"main.selection.mode","label":"Target mode","options":["Automatic","Manual"]}]},{"path":"main.display","title":"Color","rows":[{"k":"color","path":"main.display.primaryColor","label":"Main color"}]}]]},{"id":"combat","label":"Combat","columns":[[{"path":"combat.aimbot","title":"Aimbot","subtabs":[{"name":"Aimbot","rows":[{"k":"check","path":"combat.aimbot.enabled","label":"On","sw":[]},{"k":"enum","path":"combat.aimbot.method","label":"Method","options":["Camera","Mouse"]},{"k":"enum","path":"combat.aimbot.hitLocation.part","label":"Aim at","options":["Closest Point","Head","HumanoidRootPart"]},{"k":"check","path":"combat.aimbot.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.aimbot.activation.settings","label":"Key"}],"hint":"Pulls your aim toward the target. Use a key off means always on."},{"name":"Prediction","rows":[{"k":"check","path":"combat.aimbot.prediction.enabled","label":"Enabled","sw":[],"help":"Aims ahead of a moving target: the target velocity divided by X (horizontal) and Y (vertical) is added to the aim point. A bigger number predicts less."},{"k":"slider","path":"combat.aimbot.prediction.settings.x","label":"X (Division)","min":1,"max":20,"step":0.01},{"k":"slider","path":"combat.aimbot.prediction.settings.y","label":"Y (Division)","min":1,"max":20,"step":0.01}]},{"name":"Smoothness","rows":[{"k":"check","path":"combat.aimbot.smoothness.enabled","label":"Enabled","sw":[]},{"k":"slider","path":"combat.aimbot.smoothness.x","label":"Smoothness X","min":1,"max":20,"step":0.1},{"k":"slider","path":"combat.aimbot.smoothness.y","label":"Smoothness Y","min":1,"max":20,"step":0.1}]},{"name":"FOV","rows":[{"k":"check","path":"combat.aimbot.fov.enabled","label":"Enabled","sw":[{"path":"combat.aimbot.fov.color","label":"Color"},{"path":"combat.aimbot.fov.fillColor","label":"Fill color","op":"combat.aimbot.fov.fillOpacity"}]},{"k":"check","path":"combat.aimbot.fov.glow","label":"Glow","sw":[]},{"k":"check","path":"combat.aimbot.fov.filled","label":"Filled","sw":[]},{"k":"slider","path":"combat.aimbot.fov.size.x","label":"Size","min":1,"max":1000,"step":1},{"k":"enum","path":"combat.aimbot.fov.style","label":"Style","options":["Smooth"]}]}]},{"path":"combat.triggerBot","title":"Trigger Bot","hint":"Clicks for you while an enemy is under the cursor. Hitbox Mul 1.00 is the real hitbox; higher makes enemies easier to hit.","rows":[{"k":"check","path":"combat.triggerBot.enabled","label":"Enabled","sw":[]},{"k":"check","path":"combat.triggerBot.visibleCheck","label":"Visible Check","sw":[]},{"k":"check","path":"combat.triggerBot.teamCheck","label":"Team Check","sw":[]},{"k":"slider","path":"combat.triggerBot.hitboxMul","label":"Hitbox Mul","min":1,"max":5,"step":0.01},{"k":"slider","path":"combat.triggerBot.delayMs","label":"Delay (ms)","min":0,"max":500,"step":1},{"k":"slider","path":"combat.triggerBot.releaseMs","label":"Release (ms)","min":0,"max":500,"step":1},{"k":"slider","path":"combat.triggerBot.clickCooldown","label":"Seconds between clicks","min":0,"max":1,"step":0.01},{"k":"check","path":"combat.triggerBot.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.triggerBot.activation.settings","label":"Key"}]},{"path":"combat.hitboxExpander","title":"Hitbox Expander","hint":"Makes enemy hitboxes bigger.","rows":[{"k":"check","path":"combat.hitboxExpander.enabled","label":"On","sw":[]},{"k":"check","path":"combat.hitboxExpander.targetOnly","label":"Only my target","sw":[]},{"k":"enum","path":"combat.hitboxExpander.type","label":"Mode","options":["Multiply","Set"]},{"k":"slider","path":"combat.hitboxExpander.size.x","label":"Size X","min":1,"max":50,"step":0.5},{"k":"slider","path":"combat.hitboxExpander.size.y","label":"Size Y","min":1,"max":50,"step":0.5},{"k":"slider","path":"combat.hitboxExpander.size.z","label":"Size Z","min":1,"max":50,"step":0.5},{"k":"check","path":"combat.hitboxExpander.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.hitboxExpander.activation.settings","label":"Key"}]}]]},{"id":"character","label":"Movement","columns":[[{"path":"character.movement","title":"Movement","hint":"Speed Amount and Fly Amount multiply your walk speed: 1 is normal, 2 is double. Height is studs above the floor. Right-click a key to pick Hold / Toggle / Always / Click.","rows":[{"k":"check","path":"character.movement.noClip.enabled","label":"No-Clip","sw":[],"bind":"character.movement.noClip.activation"},{"k":"check","path":"character.movement.infJump.enabled","label":"Inf Jump","sw":[],"help":"Lets you jump again while you are in the air."},{"k":"check","path":"character.movement.clickTp.enabled","label":"Click TP","sw":[],"bind":"character.movement.clickTp.activation"},{"k":"check","path":"character.movement.speed.enabled","label":"Speed","sw":[],"bind":"character.movement.speed.activation"},{"k":"enum","path":"character.movement.speed.method","label":"Speed Method","options":["Velocity"]},{"k":"slider","path":"character.movement.speed.amount","label":"Speed Amount","min":1,"max":10,"step":0.1},{"k":"check","path":"character.movement.flight.enabled","label":"Flight","sw":[],"bind":"character.movement.flight.activation"},{"k":"enum","path":"character.movement.flight.method","label":"Fly Method","options":["Velocity"]},{"k":"slider","path":"character.movement.flight.amount","label":"Fly Amount","min":1,"max":10,"step":0.1},{"k":"check","path":"character.movement.jump.enabled","label":"Jump","sw":[],"tone":"warn"},{"k":"slider","path":"character.movement.jump.power","label":"Jump Power","min":0,"max":500,"step":1},{"k":"check","path":"character.movement.float.enabled","label":"Float","sw":[],"tone":"warn"},{"k":"slider","path":"character.movement.float.height","label":"Height","min":1,"max":20,"step":0.5}]}]]},{"id":"visual","label":"Visuals","columns":[[{"path":"visual.esp","title":"ESP","subtabs":[{"name":"ESP","rows":[{"k":"check","path":"visual.esp.enabled","label":"Enabled","sw":[]},{"k":"check","path":"visual.esp.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"visual.esp.activation.settings","label":"Key"},{"k":"check","path":"visual.esp.teamCheck","label":"Team Check","sw":[]},{"k":"check","path":"visual.esp.visibleCheck.enabled","label":"Visible Check","sw":[{"path":"visual.esp.visibleCheck.visibleColor","label":"Visible color"},{"path":"visual.esp.visibleCheck.hiddenColor","label":"Hidden color"}]},{"k":"check","path":"visual.esp.teamBasedColor","label":"Team Based Color","sw":[]},{"k":"check","path":"visual.esp.textGradient","label":"Text Gradient","sw":[]},{"k":"check","path":"visual.esp.textBackground","label":"Text Background","sw":[]},{"k":"check","path":"visual.esp.outline","label":"Outline","sw":[]},{"k":"check","path":"visual.esp.glow","label":"Glow","sw":[]},{"k":"check","path":"visual.esp.selfEsp","label":"Self ESP","sw":[]},{"k":"enum","path":"visual.esp.sizingType","label":"Sizing Type","options":["Bounding"]},{"k":"slider","path":"visual.esp.renderDistance","label":"Render Distance","min":0,"max":10000,"step":50},{"k":"check","path":"visual.esp.urbanReload.players.enabled","label":"Show players","sw":[]},{"k":"slider","path":"visual.esp.urbanReload.players.maxDistance","label":"Player max distance","min":50,"max":5000,"step":50},{"k":"check","path":"visual.esp.urbanReload.players.box","label":"Player boxes","sw":[]},{"k":"check","path":"visual.esp.urbanReload.players.distance","label":"Player distance","sw":[]},{"k":"check","path":"visual.esp.urbanReload.npcs.enabled","label":"Show NPCs","sw":[]},{"k":"slider","path":"visual.esp.urbanReload.npcs.maxDistance","label":"NPC max distance","min":50,"max":5000,"step":50},{"k":"check","path":"visual.esp.urbanReload.npcs.box","label":"NPC boxes","sw":[]}],"hint":"Draws boxes and names on players and NPCs."},{"name":"Crosshair","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Misc","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Flags","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."}]},{"path":"visual.box","title":"Box","rows":[{"k":"check","path":"visual.box.enabled","label":"Enabled","sw":[{"path":"visual.box.color","label":"Box color"},{"path":"visual.box.fillColor","label":"Fill color","op":"visual.box.fillOpacity"}]},{"k":"check","path":"visual.box.fill","label":"Fill Box","sw":[]},{"k":"enum","path":"visual.box.type","label":"Box Type","options":["2D"]}]},{"path":"visual.name","title":"Name","rows":[{"k":"check","path":"visual.name.enabled","label":"Enabled","sw":[{"path":"visual.name.color","label":"Name color"}]},{"k":"enum","path":"visual.name.type","label":"Type","options":["Name"]}]},{"path":"visual.fovCircle","title":"FOV Circle","hint":"Line thickness of every FOV circle. Each circle is turned on in the FOV tab of its feature.","rows":[{"k":"slider","path":"visual.fovCircle.thickness","label":"Line thickness","min":1,"max":10,"step":1}]},{"path":"visual.targetHighlight","title":"Target Highlight","hint":"Marks the target you are aiming at.","rows":[{"k":"check","path":"visual.targetHighlight.enabled","label":"On","sw":[{"path":"visual.targetHighlight.color","label":"Color","op":"visual.targetHighlight.opacity"}]},{"k":"check","path":"visual.targetHighlight.box","label":"Box","sw":[]},{"k":"check","path":"visual.targetHighlight.name","label":"Name","sw":[]}]}],[{"path":"visual.indicators","title":"Indicators","subtabs":[{"name":"Indicators","rows":[{"k":"check","path":"visual.indicators.distance.enabled","label":"Distance","sw":[{"path":"visual.indicators.distance.color","label":"Distance color"}]},{"k":"check","path":"visual.indicators.equippedItem.enabled","label":"Equipped Item","sw":[{"path":"visual.indicators.equippedItem.color","label":"Equipped item color"}]},{"k":"check","path":"visual.indicators.skeleton.enabled","label":"Skeleton","sw":[{"path":"visual.indicators.skeleton.color","label":"Skeleton color"}]},{"k":"check","path":"visual.indicators.headDot.enabled","label":"Head Dot","sw":[{"path":"visual.indicators.headDot.color","label":"Head dot color"}]},{"k":"check","path":"visual.indicators.headDotGlow","label":"Head Dot Glow","sw":[]},{"k":"check","path":"visual.indicators.profilePicture","label":"Profile Picture","sw":[]}]},{"name":"OOF Arrow","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Radar","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."}]},{"path":"visual.health","title":"Health","rows":[{"k":"check","path":"visual.health.healthBar.enabled","label":"Health Bar","sw":[{"path":"visual.health.healthBar.color","label":"Health bar color"}]},{"k":"check","path":"visual.health.healthBased","label":"Health Based","sw":[]},{"k":"check","path":"visual.health.healthText","label":"Health Text","sw":[]},{"k":"enum","path":"visual.health.textPos","label":"Text Pos","options":["Above Name"]}]},{"path":"visual.chams","title":"Chams","rows":[{"k":"enum","path":"visual.chams.mode","label":"Mode","options":["Default"]},{"k":"check","path":"visual.chams.enabled","label":"Enabled","sw":[{"path":"visual.chams.fillColor","label":"Fill color","op":"visual.chams.fillOpacity"},{"path":"visual.chams.outlineColor","label":"Outline color"}]},{"k":"check","path":"visual.chams.filled","label":"Filled","sw":[]},{"k":"enum","path":"visual.chams.renderingType","label":"Rendering Type","options":["Static"]}]},{"path":"visual.tracer","title":"Tracer","rows":[{"k":"check","path":"visual.tracer.enabled","label":"Enabled","sw":[{"path":"visual.tracer.color","label":"Tracer color"}]},{"k":"enum","path":"visual.tracer.origin","label":"Origin","options":["Top"]}]}]]},{"id":"utilities","label":"Safety","columns":[[{"path":"utilities.panicGround","title":"Panic Key","hint":"Press the key to unload the script.","rows":[{"k":"check","path":"utilities.panicGround.enabled","label":"On","sw":[]},{"k":"key","path":"utilities.panicGround.key","label":"Key"}]}]]}]}]==]
+local SPEC_JSON = [==[{"tabs":[{"id":"main","label":"General","columns":[[{"path":"main.selection","title":"Target Selection","hint":"Automatic picks the target for you. Manual locks one with the lock key.","rows":[{"k":"key","path":"main.selection.targetKey","label":"Lock key (Manual mode)"},{"k":"enum","path":"main.selection.mode","label":"Target mode","options":["Automatic","Manual"]}]},{"path":"main.display","title":"Color","rows":[{"k":"color","path":"main.display.primaryColor","label":"Main color"}]}]]},{"id":"combat","label":"Combat","columns":[[{"path":"combat.aimbot","title":"Aimbot","subtabs":[{"name":"Aimbot","rows":[{"k":"check","path":"combat.aimbot.enabled","label":"On","sw":[]},{"k":"enum","path":"combat.aimbot.method","label":"Method","options":["Camera","Mouse"]},{"k":"enum","path":"combat.aimbot.hitLocation.part","label":"Aim at","options":["Head","Body","Left Leg","Right Leg","Left Arm","Right Arm","Closest Part"],"help":"Closest Part picks, every time, the body part nearest to your cursor (head, torso, arms or legs)."},{"k":"check","path":"combat.aimbot.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.aimbot.activation.settings","label":"Key"}],"hint":"Pulls your aim toward the target. Use a key off means always on."},{"name":"Prediction","rows":[{"k":"check","path":"combat.aimbot.prediction.enabled","label":"Enabled","sw":[],"help":"Aims ahead of a moving target: the target velocity divided by X (horizontal) and Y (vertical) is added to the aim point. A bigger number predicts less."},{"k":"slider","path":"combat.aimbot.prediction.settings.x","label":"X (Division)","min":1,"max":20,"step":0.01},{"k":"slider","path":"combat.aimbot.prediction.settings.y","label":"Y (Division)","min":1,"max":20,"step":0.01}]},{"name":"Smoothness","rows":[{"k":"check","path":"combat.aimbot.smoothness.enabled","label":"Enabled","sw":[]},{"k":"slider","path":"combat.aimbot.smoothness.x","label":"Smoothness X","min":1,"max":20,"step":0.1},{"k":"slider","path":"combat.aimbot.smoothness.y","label":"Smoothness Y","min":1,"max":20,"step":0.1}]},{"name":"FOV","rows":[{"k":"check","path":"combat.aimbot.fov.enabled","label":"Enabled","sw":[{"path":"combat.aimbot.fov.color","label":"Color"},{"path":"combat.aimbot.fov.fillColor","label":"Fill color","op":"combat.aimbot.fov.fillOpacity"}]},{"k":"check","path":"combat.aimbot.fov.glow","label":"Glow","sw":[]},{"k":"check","path":"combat.aimbot.fov.filled","label":"Filled","sw":[]},{"k":"slider","path":"combat.aimbot.fov.size.x","label":"Size","min":1,"max":1000,"step":1},{"k":"enum","path":"combat.aimbot.fov.style","label":"Style","options":["Smooth"]}]}]},{"path":"combat.triggerBot","title":"Trigger Bot","hint":"Clicks for you while an enemy is under the cursor. Hitbox Mul 1.00 is the real hitbox; higher makes enemies easier to hit.","rows":[{"k":"check","path":"combat.triggerBot.enabled","label":"Enabled","sw":[]},{"k":"check","path":"combat.triggerBot.visibleCheck","label":"Visible Check","sw":[]},{"k":"check","path":"combat.triggerBot.teamCheck","label":"Team Check","sw":[]},{"k":"slider","path":"combat.triggerBot.hitboxMul","label":"Hitbox Mul","min":1,"max":5,"step":0.01},{"k":"slider","path":"combat.triggerBot.delayMs","label":"Delay (ms)","min":0,"max":500,"step":1},{"k":"slider","path":"combat.triggerBot.releaseMs","label":"Release (ms)","min":0,"max":500,"step":1},{"k":"slider","path":"combat.triggerBot.clickCooldown","label":"Seconds between clicks","min":0,"max":1,"step":0.01},{"k":"check","path":"combat.triggerBot.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.triggerBot.activation.settings","label":"Key"}]},{"path":"combat.hitboxExpander","title":"Hitbox Expander","hint":"Makes enemy hitboxes bigger.","rows":[{"k":"check","path":"combat.hitboxExpander.enabled","label":"On","sw":[]},{"k":"check","path":"combat.hitboxExpander.targetOnly","label":"Only my target","sw":[]},{"k":"enum","path":"combat.hitboxExpander.type","label":"Mode","options":["Multiply","Set"]},{"k":"slider","path":"combat.hitboxExpander.size.x","label":"Size X","min":1,"max":50,"step":0.5},{"k":"slider","path":"combat.hitboxExpander.size.y","label":"Size Y","min":1,"max":50,"step":0.5},{"k":"slider","path":"combat.hitboxExpander.size.z","label":"Size Z","min":1,"max":50,"step":0.5},{"k":"check","path":"combat.hitboxExpander.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.hitboxExpander.activation.settings","label":"Key"}]}]]},{"id":"character","label":"Movement","columns":[[{"path":"character.movement","title":"Movement","hint":"Speed Amount and Fly Amount multiply your walk speed: 1 is normal, 2 is double. Height is studs above the floor. Right-click a key to pick Hold / Toggle / Always / Click.","rows":[{"k":"check","path":"character.movement.noClip.enabled","label":"No-Clip","sw":[],"bind":"character.movement.noClip.activation"},{"k":"check","path":"character.movement.infJump.enabled","label":"Inf Jump","sw":[],"help":"Lets you jump again while you are in the air."},{"k":"check","path":"character.movement.clickTp.enabled","label":"Click TP","sw":[],"bind":"character.movement.clickTp.activation"},{"k":"check","path":"character.movement.speed.enabled","label":"Speed","sw":[],"bind":"character.movement.speed.activation"},{"k":"enum","path":"character.movement.speed.method","label":"Speed Method","options":["Velocity"]},{"k":"slider","path":"character.movement.speed.amount","label":"Speed Amount","min":1,"max":10,"step":0.1},{"k":"check","path":"character.movement.flight.enabled","label":"Flight","sw":[],"bind":"character.movement.flight.activation"},{"k":"enum","path":"character.movement.flight.method","label":"Fly Method","options":["Velocity"]},{"k":"slider","path":"character.movement.flight.amount","label":"Fly Amount","min":1,"max":10,"step":0.1},{"k":"check","path":"character.movement.jump.enabled","label":"Jump","sw":[],"tone":"warn"},{"k":"slider","path":"character.movement.jump.power","label":"Jump Power","min":0,"max":500,"step":1},{"k":"check","path":"character.movement.float.enabled","label":"Float","sw":[],"tone":"warn"},{"k":"slider","path":"character.movement.float.height","label":"Height","min":1,"max":20,"step":0.5}]}]]},{"id":"visual","label":"Visuals","columns":[[{"path":"visual.esp","title":"ESP","subtabs":[{"name":"ESP","rows":[{"k":"check","path":"visual.esp.enabled","label":"Enabled","sw":[]},{"k":"check","path":"visual.esp.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"visual.esp.activation.settings","label":"Key"},{"k":"check","path":"visual.esp.teamCheck","label":"Team Check","sw":[]},{"k":"check","path":"visual.esp.visibleCheck.enabled","label":"Visible Check","sw":[{"path":"visual.esp.visibleCheck.visibleColor","label":"Visible color"},{"path":"visual.esp.visibleCheck.hiddenColor","label":"Hidden color"}]},{"k":"check","path":"visual.esp.teamBasedColor","label":"Team Based Color","sw":[]},{"k":"check","path":"visual.esp.textGradient","label":"Text Gradient","sw":[]},{"k":"check","path":"visual.esp.textBackground","label":"Text Background","sw":[]},{"k":"check","path":"visual.esp.outline","label":"Outline","sw":[]},{"k":"check","path":"visual.esp.glow","label":"Glow","sw":[]},{"k":"check","path":"visual.esp.selfEsp","label":"Self ESP","sw":[]},{"k":"enum","path":"visual.esp.sizingType","label":"Sizing Type","options":["Bounding"]},{"k":"slider","path":"visual.esp.renderDistance","label":"Render Distance","min":0,"max":10000,"step":50},{"k":"check","path":"visual.esp.urbanReload.players.enabled","label":"Show players","sw":[]},{"k":"slider","path":"visual.esp.urbanReload.players.maxDistance","label":"Player max distance","min":50,"max":5000,"step":50},{"k":"check","path":"visual.esp.urbanReload.players.box","label":"Player boxes","sw":[]},{"k":"check","path":"visual.esp.urbanReload.players.distance","label":"Player distance","sw":[]},{"k":"check","path":"visual.esp.urbanReload.npcs.enabled","label":"Show NPCs","sw":[]},{"k":"slider","path":"visual.esp.urbanReload.npcs.maxDistance","label":"NPC max distance","min":50,"max":5000,"step":50},{"k":"check","path":"visual.esp.urbanReload.npcs.box","label":"NPC boxes","sw":[]}],"hint":"Draws boxes and names on players and NPCs."},{"name":"Crosshair","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Misc","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Flags","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."}]},{"path":"visual.box","title":"Box","rows":[{"k":"check","path":"visual.box.enabled","label":"Enabled","sw":[{"path":"visual.box.color","label":"Box color"},{"path":"visual.box.fillColor","label":"Fill color","op":"visual.box.fillOpacity"}]},{"k":"check","path":"visual.box.fill","label":"Fill Box","sw":[]},{"k":"enum","path":"visual.box.type","label":"Box Type","options":["2D"]}]},{"path":"visual.name","title":"Name","rows":[{"k":"check","path":"visual.name.enabled","label":"Enabled","sw":[{"path":"visual.name.color","label":"Name color"}]},{"k":"enum","path":"visual.name.type","label":"Type","options":["Name"]}]},{"path":"visual.fovCircle","title":"FOV Circle","hint":"Line thickness of every FOV circle. Each circle is turned on in the FOV tab of its feature.","rows":[{"k":"slider","path":"visual.fovCircle.thickness","label":"Line thickness","min":1,"max":10,"step":1}]},{"path":"visual.targetHighlight","title":"Target Highlight","hint":"Marks the target you are aiming at.","rows":[{"k":"check","path":"visual.targetHighlight.enabled","label":"On","sw":[{"path":"visual.targetHighlight.color","label":"Color","op":"visual.targetHighlight.opacity"}]},{"k":"check","path":"visual.targetHighlight.box","label":"Box","sw":[]},{"k":"check","path":"visual.targetHighlight.name","label":"Name","sw":[]}]}],[{"path":"visual.indicators","title":"Indicators","subtabs":[{"name":"Indicators","rows":[{"k":"check","path":"visual.indicators.distance.enabled","label":"Distance","sw":[{"path":"visual.indicators.distance.color","label":"Distance color"}]},{"k":"check","path":"visual.indicators.equippedItem.enabled","label":"Equipped Item","sw":[{"path":"visual.indicators.equippedItem.color","label":"Equipped item color"}]},{"k":"check","path":"visual.indicators.skeleton.enabled","label":"Skeleton","sw":[{"path":"visual.indicators.skeleton.color","label":"Skeleton color"}]},{"k":"check","path":"visual.indicators.headDot.enabled","label":"Head Dot","sw":[{"path":"visual.indicators.headDot.color","label":"Head dot color"}]},{"k":"check","path":"visual.indicators.headDotGlow","label":"Head Dot Glow","sw":[]},{"k":"check","path":"visual.indicators.profilePicture","label":"Profile Picture","sw":[]}]},{"name":"OOF Arrow","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Radar","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."}]},{"path":"visual.health","title":"Health","rows":[{"k":"check","path":"visual.health.healthBar.enabled","label":"Health Bar","sw":[{"path":"visual.health.healthBar.color","label":"Health bar color"}]},{"k":"check","path":"visual.health.healthBased","label":"Health Based","sw":[]},{"k":"check","path":"visual.health.healthText","label":"Health Text","sw":[]},{"k":"enum","path":"visual.health.textPos","label":"Text Pos","options":["Above Name"]}]},{"path":"visual.chams","title":"Chams","rows":[{"k":"enum","path":"visual.chams.mode","label":"Mode","options":["Default"]},{"k":"check","path":"visual.chams.enabled","label":"Enabled","sw":[{"path":"visual.chams.fillColor","label":"Fill color","op":"visual.chams.fillOpacity"},{"path":"visual.chams.outlineColor","label":"Outline color"}]},{"k":"check","path":"visual.chams.filled","label":"Filled","sw":[]},{"k":"enum","path":"visual.chams.renderingType","label":"Rendering Type","options":["Static"]}]},{"path":"visual.tracer","title":"Tracer","rows":[{"k":"check","path":"visual.tracer.enabled","label":"Enabled","sw":[{"path":"visual.tracer.color","label":"Tracer color"}]},{"k":"enum","path":"visual.tracer.origin","label":"Origin","options":["Top"]}]}]]},{"id":"utilities","label":"Safety","columns":[[{"path":"utilities.panicGround","title":"Panic Key","hint":"Press the key to unload the script.","rows":[{"k":"check","path":"utilities.panicGround.enabled","label":"On","sw":[]},{"k":"key","path":"utilities.panicGround.key","label":"Key"}]}]]}]}]==]
 
 return function(env)
 	local state = env.state
@@ -2826,14 +2851,14 @@ return function(env)
 
 	-- Sidebar entries: icon glyph, icon tile color and the subtitle under the page title. Tabs not listed here get DEFAULT_META.
 	local TAB_META = {
-		main = { icon = "\240\159\167\173", color = Color3.fromRGB(255, 159, 10), sub = "Target selection and general behavior" },
-		combat = { icon = "\240\159\142\175", color = Color3.fromRGB(10, 132, 255), sub = "Aimbot, trigger bot and hitbox assist" },
-		character = { icon = "\240\159\143\131", color = Color3.fromRGB(191, 90, 242), sub = "Movement and character modifiers" },
-		visual = { icon = "\240\159\145\129", color = Color3.fromRGB(50, 173, 230), sub = "ESP, chams and on-screen indicators" },
-		utilities = { icon = "\240\159\155\161", color = Color3.fromRGB(48, 209, 88), sub = "Safety and panic controls" },
-		config = { icon = "\240\159\147\129", color = Color3.fromRGB(142, 142, 147), sub = "Saved settings and script control" },
+		main = { sub = "Target selection and general behavior" },
+		combat = { sub = "Aimbot, trigger bot and hitbox assist" },
+		character = { sub = "Movement and character modifiers" },
+		visual = { sub = "ESP, chams and on-screen indicators" },
+		utilities = { sub = "Safety and panic controls" },
+		config = { sub = "Saved settings and script control" },
 	}
-	local DEFAULT_META = { icon = "\226\154\153", color = Color3.fromRGB(142, 142, 147), sub = "" }
+	local DEFAULT_META = { sub = "" }
 
 	-- ------------------------------------------------------------ pure helpers
 	local function splitPath(path)
@@ -3505,6 +3530,60 @@ return function(env)
 		return box
 	end
 
+	-- ------------------------------------------------------------ color picker (square + hue + alpha + HEX), pure helpers first
+	local function hsvToRgb(h, s, v)
+		h = (h % 1) * 6
+		local i = math.floor(h)
+		local f = h - i
+		local p1, q, t = v * (1 - s), v * (1 - s * f), v * (1 - s * (1 - f))
+		local r, g, b
+		if i == 0 then r, g, b = v, t, p1
+		elseif i == 1 then r, g, b = q, v, p1
+		elseif i == 2 then r, g, b = p1, v, t
+		elseif i == 3 then r, g, b = p1, q, v
+		elseif i == 4 then r, g, b = t, p1, v
+		else r, g, b = v, p1, q end
+		return r * 255, g * 255, b * 255
+	end
+
+	local function rgbToHsv(r, g, b)
+		r, g, b = r / 255, g / 255, b / 255
+		local mx, mn = math.max(r, g, b), math.min(r, g, b)
+		local d = mx - mn
+		local h = 0
+		if d > 0 then
+			if mx == r then h = ((g - b) / d) % 6
+			elseif mx == g then h = (b - r) / d + 2
+			else h = (r - g) / d + 4 end
+			h = h / 6
+		end
+		return h, mx > 0 and d / mx or 0, mx
+	end
+
+	local function rgbColor(r, g, b)
+		return Color3.fromRGB(math.floor(r + 0.5), math.floor(g + 0.5), math.floor(b + 0.5))
+	end
+
+	-- Calls fn(x, y) with the mouse position on press and while the button stays down.
+	local function dragArea(btn, fn)
+		btn.InputBegan:Connect(function(input)
+			if isPrimary(input) then
+				local m = UserInputService:GetMouseLocation()
+				fn(m.X, m.Y)
+				activeDrag = fn
+			end
+		end)
+	end
+
+	local function frac(v, origin, size)
+		if size <= 0 then
+			return 0
+		end
+		return math.max(0, math.min(1, (v - origin) / size))
+	end
+
+	local PICK_W = 210
+
 	local function colorSwatch(parent, path, opPath, title)
 		local sw = button(parent, "", { Name = "Swatch:" .. path, Size = UDim2.fromOffset(22, 22), ZIndex = 3, BackgroundColor3 = C.box })
 		corner(sw, 11)
@@ -3518,44 +3597,125 @@ return function(env)
 		sw.Activated:Connect(function()
 			openPopup(sw, function(frame)
 				pad(frame, 10, 10)
-				vlist(frame, 6)
-				label(frame, title, { TextColor3 = C.muted, TextSize = 12, ZIndex = 102 })
-				local r, g, b = hexParts(getPath(state.cfg, path))
-				local hexBox = new("TextBox", {
-					Name = "Hex", BackgroundColor3 = C.field, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 24), Text = getPath(state.cfg, path),
-					TextColor3 = C.text, Font = FONT, TextSize = TEXT_SIZE, ClearTextOnFocus = false, ZIndex = 102,
+				vlist(frame, 8)
+				local r0, g0, b0 = hexParts(getPath(state.cfg, path))
+				local h, s, v = rgbToHsv(r0, g0, b0)
+				local a = opPath and getPath(state.cfg, opPath) or 1
+
+				-- saturation / brightness square
+				local sv = new("TextButton", {
+					Name = "SV", AutoButtonColor = false, Text = "", BorderSizePixel = 0, Size = UDim2.fromOffset(PICK_W, 150), LayoutOrder = 1, ZIndex = 102,
 				}, frame)
-				corner(hexBox, 6)
-				local sliders = {}
+				corner(sv, 8)
+				local white = new("Frame", { BackgroundColor3 = C.white, BorderSizePixel = 0, Size = UDim2.new(1, 0, 1, 0), ZIndex = 102 }, sv)
+				corner(white, 8)
+				new("UIGradient", { Transparency = NumberSequence.new(0, 1) }, white)
+				local black = new("Frame", { BackgroundColor3 = Color3.fromRGB(0, 0, 0), BorderSizePixel = 0, Size = UDim2.new(1, 0, 1, 0), ZIndex = 102 }, sv)
+				corner(black, 8)
+				new("UIGradient", { Rotation = 90, Transparency = NumberSequence.new(1, 0) }, black)
+				local svKnob = new("Frame", { BackgroundTransparency = 1, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(14, 14), ZIndex = 104 }, sv)
+				corner(svKnob, 7)
+				stroke(svKnob, C.white, 2, 0)
+
+				-- hue bar
+				local hue = new("TextButton", {
+					Name = "Hue", AutoButtonColor = false, Text = "", BackgroundColor3 = C.white, BorderSizePixel = 0, Size = UDim2.fromOffset(PICK_W, 14), LayoutOrder = 2, ZIndex = 102,
+				}, frame)
+				corner(hue, 7)
+				new("UIGradient", {
+					Color = ColorSequence.new({
+						ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 0, 0)), ColorSequenceKeypoint.new(1 / 6, Color3.fromRGB(255, 255, 0)),
+						ColorSequenceKeypoint.new(2 / 6, Color3.fromRGB(0, 255, 0)), ColorSequenceKeypoint.new(3 / 6, Color3.fromRGB(0, 255, 255)),
+						ColorSequenceKeypoint.new(4 / 6, Color3.fromRGB(0, 0, 255)), ColorSequenceKeypoint.new(5 / 6, Color3.fromRGB(255, 0, 255)),
+						ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 0, 0)),
+					}),
+				}, hue)
+				local hueKnob = new("Frame", { BackgroundColor3 = C.white, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.fromOffset(8, 18), ZIndex = 104 }, hue)
+				corner(hueKnob, 4)
+
+				-- alpha bar (only for colors that have an opacity setting)
+				local alphaBar, alphaFill, alphaKnob
+				if opPath then
+					alphaBar = new("TextButton", {
+						Name = "Alpha", AutoButtonColor = false, Text = "", BackgroundColor3 = Color3.fromRGB(120, 121, 134), BorderSizePixel = 0,
+						Size = UDim2.fromOffset(PICK_W, 14), LayoutOrder = 3, ZIndex = 102,
+					}, frame)
+					corner(alphaBar, 7)
+					alphaFill = new("Frame", { BackgroundColor3 = C.white, BorderSizePixel = 0, Size = UDim2.new(1, 0, 1, 0), ZIndex = 103 }, alphaBar)
+					corner(alphaFill, 7)
+					new("UIGradient", { Transparency = NumberSequence.new(1, 0) }, alphaFill)
+					alphaKnob = new("Frame", { BackgroundColor3 = C.white, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.fromOffset(8, 18), ZIndex = 104 }, alphaBar)
+					corner(alphaKnob, 4)
+				end
+
+				-- HEX row: label chip, preview + hex text, opacity percent
+				local row = new("Frame", { BackgroundTransparency = 1, Size = UDim2.fromOffset(PICK_W, 28), LayoutOrder = 4, ZIndex = 102 }, frame)
+				local chip = label(row, "HEX", { Size = UDim2.fromOffset(46, 28), BackgroundTransparency = 0, BackgroundColor3 = C.field, TextXAlignment = Enum.TextXAlignment.Center, Font = FONT_BOLD, TextSize = 11, ZIndex = 102 })
+				corner(chip, 7)
+				local hexHolder = new("Frame", { BackgroundColor3 = C.field, BorderSizePixel = 0, Position = UDim2.fromOffset(52, 0), Size = UDim2.fromOffset(opPath and 96 or 158, 28), ZIndex = 102 }, row)
+				corner(hexHolder, 7)
+				local preview = new("Frame", { BackgroundColor3 = C.white, BorderSizePixel = 0, Position = UDim2.fromOffset(8, 7), Size = UDim2.fromOffset(14, 14), ZIndex = 103 }, hexHolder)
+				corner(preview, 4)
+				local hexBox = new("TextBox", {
+					Name = "Hex", BackgroundTransparency = 1, Position = UDim2.fromOffset(28, 0), Size = UDim2.new(1, -32, 1, 0), Text = "", TextColor3 = C.text, Font = FONT,
+					TextSize = 12, ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 103,
+				}, hexHolder)
+				local pctBox
+				if opPath then
+					pctBox = new("TextBox", {
+						Name = "Percent", BackgroundColor3 = C.field, BorderSizePixel = 0, Position = UDim2.fromOffset(154, 0), Size = UDim2.fromOffset(56, 28), Text = "", TextColor3 = C.text,
+						Font = FONT, TextSize = 12, ClearTextOnFocus = false, ZIndex = 102,
+					}, row)
+					corner(pctBox, 7)
+				end
+
+				local function redraw()
+					local r, g, b = hsvToRgb(h, s, v)
+					local col = rgbColor(r, g, b)
+					sv.BackgroundColor3 = rgbColor(hsvToRgb(h, 1, 1))
+					svKnob.Position = UDim2.new(s, 0, 1 - v, 0)
+					hueKnob.Position = UDim2.new(h, 0, 0.5, 0)
+					preview.BackgroundColor3 = col
+					hexBox.Text = rgbToHex(r, g, b)
+					if alphaFill then
+						alphaFill.BackgroundColor3 = col
+						alphaKnob.Position = UDim2.new(a, 0, 0.5, 0)
+						pctBox.Text = string.format("%d%%", math.floor(a * 100 + 0.5))
+					end
+				end
 				local function push()
-					local hex = rgbToHex(r, g, b)
-					hexBox.Text = hex
-					commit(path, hex)
+					local r, g, b = hsvToRgb(h, s, v)
+					commit(path, rgbToHex(r, g, b))
+					if opPath then
+						commit(opPath, tonumber(string.format("%.2f", a)))
+					end
+					redraw()
 					paint()
 				end
-				local function channel(name, getv, setv)
-					local row = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22), ZIndex = 102 }, frame)
-					label(row, name, { Size = UDim2.fromOffset(14, 22), TextColor3 = C.muted, ZIndex = 102 })
-					local holder = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(20, 2), Size = UDim2.new(1, -20, 0, 18), ZIndex = 102 }, row)
-					local sl = sliderTrack(holder, 0, 255, 1, getv(), function(v)
-						setv(v)
+
+				dragArea(sv, function(x, y)
+					s = frac(x, sv.AbsolutePosition.X, sv.AbsoluteSize.X)
+					v = 1 - frac(y, sv.AbsolutePosition.Y, sv.AbsoluteSize.Y)
+					push()
+				end)
+				dragArea(hue, function(x)
+					h = math.min(frac(x, hue.AbsolutePosition.X, hue.AbsoluteSize.X), 0.9999)
+					push()
+				end)
+				if alphaBar then
+					dragArea(alphaBar, function(x)
+						a = frac(x, alphaBar.AbsolutePosition.X, alphaBar.AbsoluteSize.X)
 						push()
 					end)
-					return sl
-				end
-				sliders.r = channel("R", function() return r end, function(v) r = v end)
-				sliders.g = channel("G", function() return g end, function(v) g = v end)
-				sliders.b = channel("B", function() return b end, function(v) b = v end)
-				local height = 10 + 16 + 6 + 24 + 6 + 3 * (22 + 6) + 10
-				if opPath then
-					local row = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22), ZIndex = 102 }, frame)
-					label(row, "A", { Size = UDim2.fromOffset(14, 22), TextColor3 = C.muted, ZIndex = 102 })
-					local holder = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(20, 2), Size = UDim2.new(1, -20, 0, 18), ZIndex = 102 }, row)
-					sliderTrack(holder, 0, 1, 0.01, getPath(state.cfg, opPath), function(v)
-						commit(opPath, v)
-						paint()
+					pctBox.FocusLost:Connect(function()
+						local n = tonumber(string.match(pctBox.Text, "[%d%.]+"))
+						if n then
+							a = math.max(0, math.min(1, n / 100))
+							push()
+						else
+							redraw()
+						end
 					end)
-					height = height + 28
 				end
 				hexBox.FocusLost:Connect(function()
 					local text = hexBox.Text
@@ -3563,16 +3723,16 @@ return function(env)
 						text = "#" .. text
 					end
 					if isHex(text) then
-						r, g, b = hexParts(text)
-						sliders.r.set(r)
-						sliders.g.set(g)
-						sliders.b.set(b)
+						h, s, v = rgbToHsv(hexParts(text))
 						push()
 					else
-						hexBox.Text = rgbToHex(r, g, b)
+						redraw()
 					end
 				end)
-				return 210, height
+
+				redraw()
+				local height = 20 + 150 + 14 + (opPath and 14 or 0) + 28 + 8 * (opPath and 3 or 2)
+				return PICK_W + 20, height
 			end)
 		end)
 		refreshers[#refreshers + 1] = paint
@@ -4066,10 +4226,7 @@ return function(env)
 		TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 2,
 	}, side)
 	corner(search, 10)
-	pad(search, 38, 0, 10, 0)
-	label(side, "\240\159\148\141", {
-		Name = "SearchIcon", Position = UDim2.fromOffset(26, 22), Size = UDim2.fromOffset(20, 38), TextSize = 14, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 3,
-	})
+	pad(search, 14, 0, 10, 0)
 
 	local tabList = new("Frame", { Name = "Tabs", BackgroundTransparency = 1, Position = UDim2.fromOffset(14, 74), Size = UDim2.new(1, -28, 1, -150) }, side)
 	new("UIListLayout", { FillDirection = Enum.FillDirection.Vertical, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, tabList)
@@ -4149,10 +4306,7 @@ return function(env)
 	local function addTab(i, id, title, meta, page)
 		local b = button(tabList, "", { Name = "Tab:" .. id, LayoutOrder = i, Size = UDim2.new(1, 0, 0, 42), BackgroundColor3 = C.accent, BackgroundTransparency = 1 })
 		corner(b, 10)
-		local tile = new("Frame", { BackgroundColor3 = meta.color, BorderSizePixel = 0, Position = UDim2.fromOffset(8, 7), Size = UDim2.fromOffset(28, 28) }, b)
-		corner(tile, 8)
-		label(tile, meta.icon, { Size = UDim2.new(1, 0, 1, 0), TextXAlignment = Enum.TextXAlignment.Center, TextSize = 15, TextColor3 = C.white })
-		local name = label(b, title, { Position = UDim2.fromOffset(46, 0), Size = UDim2.new(1, -52, 1, 0), TextSize = 14 })
+		local name = label(b, title, { Position = UDim2.fromOffset(16, 0), Size = UDim2.new(1, -28, 1, 0), TextSize = 14 })
 		tabInfos[i] = { btn = b, name = name, page = page, title = title, sub = meta.sub or "" }
 		b.Activated:Connect(function()
 			selectTab(i)
