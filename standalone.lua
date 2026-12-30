@@ -2801,23 +2801,39 @@ return function(env)
 		return nil
 	end
 
-	-- ------------------------------------------------------------ theme (same palette as web/style.css)
+	-- ------------------------------------------------------------ theme (glass look: gradient window, frosted cards, blue accent)
 	local C = {
-		bg = Color3.fromRGB(11, 11, 15),
-		panel = Color3.fromRGB(30, 31, 37),
-		field = Color3.fromRGB(32, 33, 39),
-		box = Color3.fromRGB(43, 44, 51),
-		track = Color3.fromRGB(42, 43, 49),
-		line = Color3.fromRGB(52, 53, 60),
-		text = Color3.fromRGB(217, 218, 223),
-		muted = Color3.fromRGB(132, 133, 143),
-		accent = Color3.fromRGB(241, 241, 244),
-		warn = Color3.fromRGB(235, 196, 90),
-		bad = Color3.fromRGB(235, 87, 87),
+		bg = Color3.fromRGB(18, 18, 28),
+		panel = Color3.fromRGB(44, 45, 58),
+		field = Color3.fromRGB(64, 65, 80),
+		box = Color3.fromRGB(78, 79, 96),
+		track = Color3.fromRGB(86, 87, 104),
+		line = Color3.fromRGB(255, 255, 255),
+		text = Color3.fromRGB(245, 245, 247),
+		muted = Color3.fromRGB(156, 157, 170),
+		accent = Color3.fromRGB(10, 132, 255),
+		green = Color3.fromRGB(48, 209, 88),
+		off = Color3.fromRGB(80, 81, 94),
+		white = Color3.fromRGB(255, 255, 255),
+		warn = Color3.fromRGB(255, 214, 10),
+		bad = Color3.fromRGB(255, 69, 58),
+		yellow = Color3.fromRGB(255, 189, 46),
 	}
 	local FONT = Enum.Font.Gotham
 	local FONT_BOLD = Enum.Font.GothamBold
-	local TEXT_SIZE = 12
+	local TEXT_SIZE = 13
+	local TweenService = game:GetService("TweenService")
+
+	-- Sidebar entries: icon glyph, icon tile color and the subtitle under the page title. Tabs not listed here get DEFAULT_META.
+	local TAB_META = {
+		main = { icon = "\240\159\167\173", color = Color3.fromRGB(255, 159, 10), sub = "Target selection and general behavior" },
+		combat = { icon = "\240\159\142\175", color = Color3.fromRGB(10, 132, 255), sub = "Aimbot, trigger bot and hitbox assist" },
+		character = { icon = "\240\159\143\131", color = Color3.fromRGB(191, 90, 242), sub = "Movement and character modifiers" },
+		visual = { icon = "\240\159\145\129", color = Color3.fromRGB(50, 173, 230), sub = "ESP, chams and on-screen indicators" },
+		utilities = { icon = "\240\159\155\161", color = Color3.fromRGB(48, 209, 88), sub = "Safety and panic controls" },
+		config = { icon = "\240\159\147\129", color = Color3.fromRGB(142, 142, 147), sub = "Saved settings and script control" },
+	}
+	local DEFAULT_META = { icon = "\226\154\153", color = Color3.fromRGB(142, 142, 147), sub = "" }
 
 	-- ------------------------------------------------------------ pure helpers
 	local function splitPath(path)
@@ -2918,7 +2934,7 @@ return function(env)
 
 	local DIGITS = { "Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine" }
 	local function displayKey(name)
-		local fixed = { MouseButton1 = "lmb", MouseButton2 = "rmb", MouseButton3 = "mmb", MouseButton4 = "mb4", MouseButton5 = "mb5" }
+		local fixed = { MouseButton1 = "Mouse 1", MouseButton2 = "Mouse 2", MouseButton3 = "Mouse 3", MouseButton4 = "Mouse 4", MouseButton5 = "Mouse 5" }
 		if fixed[name] then
 			return fixed[name]
 		end
@@ -2930,7 +2946,7 @@ return function(env)
 				return "kp" .. tostring(i - 1)
 			end
 		end
-		return string.lower(tostring(name))
+		return tostring(name)
 	end
 
 	-- Walks every row of the spec once.
@@ -3093,10 +3109,13 @@ return function(env)
 		return inst
 	end
 
-	local function stroke(inst, color, thickness)
-		return new("UIStroke", { Color = color or C.line, Thickness = thickness or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, inst)
+	local function stroke(inst, color, thickness, transparency)
+		return new("UIStroke", { Color = color or C.line, Thickness = thickness or 1, Transparency = transparency or 0.88, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, inst)
 	end
 
+	local function corner(inst, radius)
+		return new("UICorner", { CornerRadius = UDim.new(0, radius) }, inst)
+	end
 	local function pad(inst, l, t, r, b)
 		return new("UIPadding", {
 			PaddingLeft = UDim.new(0, l),
@@ -3201,8 +3220,9 @@ return function(env)
 	local function openPopup(anchor, build)
 		closePopup()
 		local blocker = button(overlay, "", { Name = "Blocker", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0), ZIndex = 100 })
-		local frame = new("Frame", { Name = "Popup", BackgroundColor3 = C.panel, BorderSizePixel = 0, ZIndex = 101 }, overlay)
-		stroke(frame, C.line)
+		local frame = new("Frame", { Name = "Popup", BackgroundColor3 = Color3.fromRGB(34, 35, 46), BorderSizePixel = 0, ZIndex = 101 }, overlay)
+		corner(frame, 10)
+		stroke(frame, C.white, 1, 0.8)
 		local w, h = build(frame)
 		local screen = gui.AbsoluteSize
 		local x = anchor.AbsolutePosition.X
@@ -3259,19 +3279,33 @@ return function(env)
 	end
 
 	-- ------------------------------------------------------------ slider (track only; the caller shows the number)
-	-- Returns { frame, set(value) }. onChange(value) gets snapped values.
+	-- Returns { frame, set(value), range(lo, hi) }. onChange(value) gets snapped values.
 	local function sliderTrack(parent, lo, hi, step, value, onChange)
 		local track = new("TextButton", {
-			Name = "Track", AutoButtonColor = false, Text = "", BackgroundColor3 = C.track, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 8),
+			Name = "Track", AutoButtonColor = false, Text = "", BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 18),
 		}, parent)
-		local fill = new("Frame", { Name = "Fill", BackgroundColor3 = C.accent, BorderSizePixel = 0, Size = UDim2.new(0, 0, 1, 0) }, track)
+		local bar = new("Frame", {
+			Name = "Bar", BackgroundColor3 = C.track, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.new(1, 0, 0, 4),
+		}, track)
+		corner(bar, 2)
+		local fill = new("Frame", { Name = "Fill", BackgroundColor3 = C.accent, BorderSizePixel = 0, Size = UDim2.new(0, 0, 1, 0) }, bar)
+		corner(fill, 2)
+		local knob = new("Frame", {
+			Name = "Knob", BackgroundColor3 = C.white, BorderSizePixel = 0, Size = UDim2.fromOffset(16, 16), AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.new(0, 0, 0.5, 0), ZIndex = 2,
+		}, track)
+		corner(knob, 8)
 		local cur = value
 		local self = { frame = track }
 
 		local function paint()
 			local span = hi - lo
 			local f = span > 0 and (cur - lo) / span or 0
-			fill.Size = UDim2.new(math.max(0, math.min(1, f)), 0, 1, 0)
+			f = math.max(0, math.min(1, f))
+			fill.Size = UDim2.new(f, 0, 1, 0)
+			knob.AnchorPoint = Vector2.new(f, 0.5)
+			knob.Position = UDim2.new(f, 0, 0.5, 0)
 		end
 
 		function self.set(v)
@@ -3378,21 +3412,39 @@ return function(env)
 	-- ------------------------------------------------------------ controls
 	local MODES = { "Hold", "Toggle", "Always", "Click" }
 
+	local function popupItem(item, selected)
+		item.BackgroundColor3 = C.white
+		item.BackgroundTransparency = 1
+		item.TextColor3 = selected and C.accent or C.text
+		item.Font = selected and FONT_BOLD or FONT
+		item.MouseEnter:Connect(function()
+			item.BackgroundTransparency = 0.88
+		end)
+		item.MouseLeave:Connect(function()
+			item.BackgroundTransparency = 1
+		end)
+	end
+
 	-- Key button (+ mode chip when withMode). path points at a { type, key } node, or at a plain key string when withMode is false.
 	local function keyControl(parent, path, withMode)
-		local box = new("Frame", { Name = "Bind", BackgroundTransparency = 1, Size = UDim2.fromOffset(withMode and 96 or 64, 18), ZIndex = 3 }, parent)
+		local box = new("Frame", { Name = "Bind", BackgroundTransparency = 1, Size = UDim2.fromOffset(withMode and 126 or 76, 26), ZIndex = 3 }, parent)
 		new("UIListLayout", {
-			FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4),
-			HorizontalAlignment = Enum.HorizontalAlignment.Right,
+			FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6),
+			HorizontalAlignment = Enum.HorizontalAlignment.Right, VerticalAlignment = Enum.VerticalAlignment.Center,
 		}, box)
 		local chip
 		if withMode then
 			chip = new("TextLabel", {
-				Name = "Mode", LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.fromOffset(40, 18), Text = "", TextColor3 = C.muted,
-				Font = FONT, TextSize = 10, ZIndex = 3,
+				Name = "Mode", LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.fromOffset(44, 26), Text = "", TextColor3 = C.muted,
+				Font = FONT, TextSize = 11, ZIndex = 3,
 			}, box)
 		end
-		local btn = button(box, "", { Name = "Key:" .. path, LayoutOrder = 2, Size = UDim2.fromOffset(52, 18), ZIndex = 3, BackgroundColor3 = C.box, TextSize = 11 })
+		local btn = button(box, "", {
+			Name = "Key:" .. path, LayoutOrder = 2, Size = UDim2.fromOffset(76, 26), ZIndex = 3, BackgroundColor3 = C.field, TextSize = 12,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+		})
+		corner(btn, 8)
+		stroke(btn)
 
 		local function node()
 			return getPath(state.cfg, path)
@@ -3431,20 +3483,19 @@ return function(env)
 					return
 				end
 				openPopup(btn, function(frame)
+					pad(frame, 4, 4)
 					vlist(frame, 0)
 					for _, mode in ipairs(MODES) do
-						local item = button(frame, mode, { Name = "Mode:" .. mode, Size = UDim2.new(1, 0, 0, 22), ZIndex = 102, BackgroundColor3 = C.panel })
-						if node().type == mode then
-							item.TextColor3 = C.accent
-							item.Font = FONT_BOLD
-						end
+						local item = button(frame, mode, { Name = "Mode:" .. mode, Size = UDim2.new(1, 0, 0, 26), ZIndex = 102 })
+						corner(item, 6)
+						popupItem(item, node().type == mode)
 						item.Activated:Connect(function()
 							commit(path .. ".type", mode)
 							closePopup()
 							paint()
 						end)
 					end
-					return 84, 88
+					return 92, 26 * #MODES + 8
 				end)
 			end)
 		end
@@ -3455,8 +3506,9 @@ return function(env)
 	end
 
 	local function colorSwatch(parent, path, opPath, title)
-		local sw = button(parent, "", { Name = "Swatch:" .. path, Size = UDim2.fromOffset(18, 18), ZIndex = 3, BackgroundColor3 = C.box })
-		stroke(sw, C.line)
+		local sw = button(parent, "", { Name = "Swatch:" .. path, Size = UDim2.fromOffset(22, 22), ZIndex = 3, BackgroundColor3 = C.box })
+		corner(sw, 11)
+		stroke(sw, C.white, 1, 0.7)
 		local function paint()
 			sw.BackgroundColor3 = hexToColor3(getPath(state.cfg, path))
 			if opPath then
@@ -3465,14 +3517,15 @@ return function(env)
 		end
 		sw.Activated:Connect(function()
 			openPopup(sw, function(frame)
-				pad(frame, 8, 8)
+				pad(frame, 10, 10)
 				vlist(frame, 6)
-				label(frame, title, { TextColor3 = C.muted, TextSize = 11, ZIndex = 102 })
+				label(frame, title, { TextColor3 = C.muted, TextSize = 12, ZIndex = 102 })
 				local r, g, b = hexParts(getPath(state.cfg, path))
 				local hexBox = new("TextBox", {
-					Name = "Hex", BackgroundColor3 = C.field, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 22), Text = getPath(state.cfg, path),
+					Name = "Hex", BackgroundColor3 = C.field, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 24), Text = getPath(state.cfg, path),
 					TextColor3 = C.text, Font = FONT, TextSize = TEXT_SIZE, ClearTextOnFocus = false, ZIndex = 102,
 				}, frame)
+				corner(hexBox, 6)
 				local sliders = {}
 				local function push()
 					local hex = rgbToHex(r, g, b)
@@ -3483,27 +3536,25 @@ return function(env)
 				local function channel(name, getv, setv)
 					local row = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22), ZIndex = 102 }, frame)
 					label(row, name, { Size = UDim2.fromOffset(14, 22), TextColor3 = C.muted, ZIndex = 102 })
-					local holder = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(20, 7), Size = UDim2.new(1, -20, 0, 8), ZIndex = 102 }, row)
-					local s = sliderTrack(holder, 0, 255, 1, getv(), function(v)
+					local holder = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(20, 2), Size = UDim2.new(1, -20, 0, 18), ZIndex = 102 }, row)
+					local sl = sliderTrack(holder, 0, 255, 1, getv(), function(v)
 						setv(v)
 						push()
 					end)
-					s.frame.ZIndex = 102
-					return s
+					return sl
 				end
 				sliders.r = channel("R", function() return r end, function(v) r = v end)
 				sliders.g = channel("G", function() return g end, function(v) g = v end)
 				sliders.b = channel("B", function() return b end, function(v) b = v end)
-				local height = 8 + 16 + 6 + 22 + 6 + 3 * (22 + 6) + 8
+				local height = 10 + 16 + 6 + 24 + 6 + 3 * (22 + 6) + 10
 				if opPath then
 					local row = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22), ZIndex = 102 }, frame)
 					label(row, "A", { Size = UDim2.fromOffset(14, 22), TextColor3 = C.muted, ZIndex = 102 })
-					local holder = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(20, 7), Size = UDim2.new(1, -20, 0, 8), ZIndex = 102 }, row)
-					local s = sliderTrack(holder, 0, 1, 0.01, getPath(state.cfg, opPath), function(v)
+					local holder = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(20, 2), Size = UDim2.new(1, -20, 0, 18), ZIndex = 102 }, row)
+					sliderTrack(holder, 0, 1, 0.01, getPath(state.cfg, opPath), function(v)
 						commit(opPath, v)
 						paint()
 					end)
-					s.frame.ZIndex = 102
 					height = height + 28
 				end
 				hexBox.FocusLost:Connect(function()
@@ -3521,7 +3572,7 @@ return function(env)
 						hexBox.Text = rgbToHex(r, g, b)
 					end
 				end)
-				return 200, height
+				return 210, height
 			end)
 		end)
 		refreshers[#refreshers + 1] = paint
@@ -3529,67 +3580,149 @@ return function(env)
 		return sw
 	end
 
-	-- ------------------------------------------------------------ rows
-	local ROW_H = 24
+	-- iOS-style switch. onClick toggles the value; the returned paint(on) draws the state.
+	local function makeToggle(parent, name, onClick)
+		local t = button(parent, "", { Name = name, Size = UDim2.fromOffset(44, 26), ZIndex = 3, BackgroundColor3 = C.off })
+		corner(t, 13)
+		local knob = new("Frame", {
+			Name = "Knob", BackgroundColor3 = C.white, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 0.5), Size = UDim2.fromOffset(22, 22),
+			Position = UDim2.new(0, 2, 0.5, 0), ZIndex = 4,
+		}, t)
+		corner(knob, 11)
+		local first = true
+		local function paint(on)
+			t.BackgroundColor3 = on and C.green or C.off
+			local target = UDim2.new(0, on and 20 or 2, 0.5, 0)
+			if first then
+				first = false
+				knob.Position = target
+				return
+			end
+			local okTween = pcall(function()
+				TweenService:Create(knob, TweenInfo.new(0.12), { Position = target }):Play()
+			end)
+			if not okTween then
+				knob.Position = target
+			end
+		end
+		t.Activated:Connect(onClick)
+		return t, paint
+	end
 
-	local function rowFrame(parent, h, order)
-		return new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, h), LayoutOrder = order }, parent)
+	-- Segmented control (like Head / Neck / Chest). Returns the bar and paint(currentOption).
+	local function makeSegmented(parent, options, size, onPick)
+		local bar = new("Frame", {
+			Name = "Segmented", BackgroundColor3 = Color3.fromRGB(0, 0, 0), BackgroundTransparency = 0.55, BorderSizePixel = 0, Size = size, ZIndex = 3,
+		}, parent)
+		corner(bar, 9)
+		pad(bar, 2, 2)
+		new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder }, bar)
+		local btns = {}
+		for i, option in ipairs(options) do
+			local b = button(bar, option, {
+				Name = "Option:" .. option, LayoutOrder = i, Size = UDim2.new(1 / #options, 0, 1, 0), BackgroundColor3 = C.box,
+				BackgroundTransparency = 1, TextSize = 12, ZIndex = 4, TextTruncate = Enum.TextTruncate.AtEnd,
+			})
+			corner(b, 7)
+			btns[option] = b
+			b.Activated:Connect(function()
+				onPick(option)
+			end)
+		end
+		local function paint(cur)
+			for option, b in pairs(btns) do
+				local on = option == cur
+				b.BackgroundTransparency = on and 0 or 1
+				b.TextColor3 = on and C.text or C.muted
+				b.Font = on and FONT_BOLD or FONT
+			end
+		end
+		return bar, paint
+	end
+
+	-- ------------------------------------------------------------ rows
+	local ROW_H = 38
+	local groups = {} -- every list of rows that share a card (or a sub-tab page): used to hide the divider above the first visible row
+	local panelEntries = {} -- every panel, for the search box
+
+	local function makeRow(parent, order)
+		local f = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, ROW_H), LayoutOrder = order }, parent)
+		new("Frame", {
+			Name = "Divider", BackgroundColor3 = C.line, BackgroundTransparency = 0.9, BorderSizePixel = 0, Position = UDim2.fromOffset(14, 0),
+			Size = UDim2.new(1, -28, 0, 1), ZIndex = 1,
+		}, f)
+		return f
+	end
+
+	local function rowLabel(f, text, rightWidth, help)
+		local l = label(f, text, {
+			Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -(14 + rightWidth + 16), 1, 0), ZIndex = 2, TextTruncate = Enum.TextTruncate.AtEnd,
+		})
+		if help then
+			attachTip(l, help)
+		end
+		return l
 	end
 
 	local function buildCheck(parent, row, order)
-		local f = rowFrame(parent, ROW_H, order)
+		local f = makeRow(parent, order)
 		local hit = button(f, "", { Name = "Row:" .. row.path, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0), ZIndex = 1 })
-		local box = new("Frame", { BackgroundColor3 = C.box, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 4), Size = UDim2.fromOffset(16, 16), ZIndex = 2 }, f)
-		stroke(box, C.line)
-		local mark = new("Frame", { Name = "Mark", BackgroundColor3 = C.accent, BorderSizePixel = 0, Position = UDim2.fromOffset(4, 4), Size = UDim2.fromOffset(8, 8), ZIndex = 3 }, box)
-		local text = label(f, row.label, {
-			Position = UDim2.fromOffset(24, 0), Size = UDim2.new(1, -24, 1, 0), ZIndex = 2,
-			TextColor3 = row.tone == "warn" and C.warn or C.text, TextTruncate = Enum.TextTruncate.AtEnd,
-		})
+		local nsw = #(row.sw or {})
+		local rightW = 44 + nsw * 28 + (row.bind and 134 or 0)
+		local text = rowLabel(f, row.label, rightW, nil)
+		if row.tone == "warn" then
+			text.TextColor3 = C.warn
+		end
 		if row.help then
-			local q = button(f, "?", { BackgroundTransparency = 1, TextColor3 = C.muted, Size = UDim2.fromOffset(14, 16), Position = UDim2.fromOffset(24 + #row.label * 7 + 4, 4), ZIndex = 4, TextSize = 11 })
-			attachTip(q, row.help)
+			attachTip(hit, row.help)
 		end
-		-- Controls on the right (swatches, then the key), right-aligned.
-		local count = #(row.sw or {}) + (row.bind and 1 or 0)
-		if count > 0 then
-			local right = new("Frame", { Name = "Right", BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(60 * #(row.sw or {}) + (row.bind and 100 or 0), 20), ZIndex = 3 }, f)
-			new("UIListLayout", {
-				FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6),
-				HorizontalAlignment = Enum.HorizontalAlignment.Right, VerticalAlignment = Enum.VerticalAlignment.Center,
-			}, right)
-			for i, sw in ipairs(row.sw or {}) do
-				local s = colorSwatch(right, sw.path, sw.op, sw.label)
-				s.LayoutOrder = i
-			end
-			if row.bind then
-				local k = keyControl(right, row.bind, true)
-				k.LayoutOrder = 100
-			end
-			text.Size = UDim2.new(1, -(24 + 22 * #(row.sw or {}) + (row.bind and 110 or 0)), 1, 0)
+		local right = new("Frame", {
+			Name = "Right", BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0),
+			Size = UDim2.fromOffset(rightW, 28), ZIndex = 3,
+		}, f)
+		new("UIListLayout", {
+			FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8),
+			HorizontalAlignment = Enum.HorizontalAlignment.Right, VerticalAlignment = Enum.VerticalAlignment.Center,
+		}, right)
+		for i, sw in ipairs(row.sw or {}) do
+			local s = colorSwatch(right, sw.path, sw.op, sw.label)
+			s.LayoutOrder = i
 		end
-		local function paint()
-			mark.Visible = getPath(state.cfg, row.path) == true
+		if row.bind then
+			local k = keyControl(right, row.bind, true)
+			k.LayoutOrder = 50
 		end
-		hit.Activated:Connect(function()
+		local function toggle()
 			closePopup()
 			commit(row.path, not (getPath(state.cfg, row.path) == true))
-			paint()
-		end)
-		refreshers[#refreshers + 1] = paint
-		paint()
+			refreshAll()
+		end
+		local sw, paintSwitch = makeToggle(right, "Switch:" .. row.path, toggle)
+		sw.LayoutOrder = 100
+		hit.Activated:Connect(toggle)
+		refreshers[#refreshers + 1] = function()
+			paintSwitch(getPath(state.cfg, row.path) == true)
+		end
+		paintSwitch(getPath(state.cfg, row.path) == true)
+		return f
 	end
 
 	local function buildSlider(parent, row, order)
-		local f = rowFrame(parent, 34, order)
+		local f = makeRow(parent, order)
 		local value = getPath(state.cfg, row.path)
 		local lo = math.min(row.min, value)
 		local hi = math.max(row.max, value)
 		local decimals = decimalsOf(row.step)
 		local fmt = "%." .. decimals .. "f"
-		label(f, row.label, { Size = UDim2.new(1, -60, 0, 16) })
-		local out = label(f, string.format(fmt, value), { Name = "Value", Size = UDim2.new(0, 60, 0, 16), Position = UDim2.new(1, -60, 0, 0), TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = C.muted })
-		local holder = new("Frame", { Name = "Row:" .. row.path, BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 22), Size = UDim2.new(1, 0, 0, 8) }, f)
+		rowLabel(f, row.label, 90 + 8 + 44, row.help)
+		local out = label(f, string.format(fmt, value), {
+			Name = "Value", AnchorPoint = Vector2.new(1, 0.5), Size = UDim2.fromOffset(44, 20), Position = UDim2.new(1, -14, 0.5, 0),
+			TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = C.muted, ZIndex = 2,
+		})
+		local holder = new("Frame", {
+			Name = "Row:" .. row.path, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -(14 + 44 + 8), 0.5, 0),
+			Size = UDim2.fromOffset(90, 18), ZIndex = 2,
+		}, f)
 		local s = sliderTrack(holder, lo, hi, row.step, value, function(v)
 			out.Text = string.format(fmt, v)
 			commit(row.path, v)
@@ -3601,70 +3734,109 @@ return function(env)
 			s.set(v)
 			out.Text = string.format(fmt, v)
 		end
+		return f
 	end
 
 	local function buildEnum(parent, row, order)
-		local f = rowFrame(parent, 44, order)
-		label(f, row.label, { Size = UDim2.new(1, 0, 0, 16) })
-		local btn = button(f, "", { Name = "Row:" .. row.path, Position = UDim2.fromOffset(0, 18), Size = UDim2.new(1, 0, 0, 22), TextXAlignment = Enum.TextXAlignment.Left })
-		pad(btn, 8, 0)
-		stroke(btn, C.line)
+		local f = makeRow(parent, order)
+		local useSegments = #row.options <= 3
+		for _, option in ipairs(row.options) do
+			if #option > 9 then
+				useSegments = false
+			end
+		end
+		local ctrlW = useSegments and math.min(210, #row.options * 66 + 4) or 156
+		rowLabel(f, row.label, ctrlW, row.help)
+		if useSegments then
+			local paintSeg
+			local bar
+			bar, paintSeg = makeSegmented(f, row.options, UDim2.fromOffset(ctrlW, 30), function(option)
+				closePopup()
+				commit(row.path, option)
+				paintSeg(option)
+			end)
+			bar.Name = "Row:" .. row.path
+			bar.AnchorPoint = Vector2.new(1, 0.5)
+			bar.Position = UDim2.new(1, -14, 0.5, 0)
+			refreshers[#refreshers + 1] = function()
+				paintSeg(getPath(state.cfg, row.path))
+			end
+			paintSeg(getPath(state.cfg, row.path))
+			return f
+		end
+		local btn = button(f, "", {
+			Name = "Row:" .. row.path, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(ctrlW, 28),
+			BackgroundColor3 = C.field, ZIndex = 3,
+		})
+		corner(btn, 8)
+		stroke(btn)
+		local value = label(btn, "", { Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -38, 1, 0), ZIndex = 4, TextTruncate = Enum.TextTruncate.AtEnd })
+		local chev = new("TextLabel", {
+			BackgroundColor3 = C.accent, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -5, 0.5, 0), Size = UDim2.fromOffset(18, 18),
+			Text = "v", TextColor3 = C.white, Font = FONT_BOLD, TextSize = 11, ZIndex = 4,
+		}, btn)
+		corner(chev, 5)
 		local function paint()
-			btn.Text = tostring(getPath(state.cfg, row.path))
+			value.Text = tostring(getPath(state.cfg, row.path))
 		end
 		btn.Activated:Connect(function()
 			openPopup(btn, function(frame)
+				pad(frame, 4, 4)
 				vlist(frame, 0)
 				for _, option in ipairs(row.options) do
-					local item = button(frame, option, { Name = "Option:" .. option, Size = UDim2.new(1, 0, 0, 22), ZIndex = 102, BackgroundColor3 = C.panel })
-					if getPath(state.cfg, row.path) == option then
-						item.TextColor3 = C.accent
-						item.Font = FONT_BOLD
-					end
+					local item = button(frame, option, { Name = "Option:" .. option, Size = UDim2.new(1, 0, 0, 26), ZIndex = 102 })
+					corner(item, 6)
+					popupItem(item, getPath(state.cfg, row.path) == option)
 					item.Activated:Connect(function()
 						commit(row.path, option)
 						closePopup()
 						paint()
 					end)
 				end
-				return math.max(120, btn.AbsoluteSize.X), 22 * #row.options
+				return math.max(140, btn.AbsoluteSize.X), 26 * #row.options + 8
 			end)
 		end)
 		refreshers[#refreshers + 1] = paint
 		paint()
+		return f
 	end
 
 	local function buildColor(parent, row, order)
-		local f = rowFrame(parent, ROW_H, order)
-		label(f, row.label, { Size = UDim2.new(1, -30, 1, 0) })
+		local f = makeRow(parent, order)
+		rowLabel(f, row.label, 22, row.help)
 		local sw = colorSwatch(f, row.path, row.op, row.label)
 		sw.AnchorPoint = Vector2.new(1, 0.5)
-		sw.Position = UDim2.new(1, 0, 0.5, 0)
+		sw.Position = UDim2.new(1, -14, 0.5, 0)
+		return f
 	end
 
 	local function buildBind(parent, row, order)
-		local f = rowFrame(parent, ROW_H, order)
-		label(f, row.label, { Size = UDim2.new(1, -110, 1, 0) })
+		local f = makeRow(parent, order)
+		rowLabel(f, row.label, 126, row.help)
 		local k = keyControl(f, row.path, true)
 		k.AnchorPoint = Vector2.new(1, 0.5)
-		k.Position = UDim2.new(1, 0, 0.5, 0)
+		k.Position = UDim2.new(1, -14, 0.5, 0)
+		return f
 	end
 
 	local function buildKey(parent, row, order)
-		local f = rowFrame(parent, ROW_H, order)
-		label(f, row.label, { Size = UDim2.new(1, -80, 1, 0) })
+		local f = makeRow(parent, order)
+		rowLabel(f, row.label, 76, row.help)
 		local k = keyControl(f, row.path, false)
 		k.AnchorPoint = Vector2.new(1, 0.5)
-		k.Position = UDim2.new(1, 0, 0.5, 0)
+		k.Position = UDim2.new(1, -14, 0.5, 0)
+		return f
 	end
 
 	local function buildNum(parent, row, order)
-		local f = rowFrame(parent, ROW_H, order)
-		label(f, row.label, { Size = UDim2.new(1, -90, 1, 0) })
+		local f = makeRow(parent, order)
+		rowLabel(f, row.label, 84, row.help)
 		local box = new("TextBox", {
-			Name = "Row:" .. row.path, BackgroundColor3 = C.field, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0),
-			Size = UDim2.fromOffset(80, 20), TextColor3 = C.text, Font = FONT, TextSize = TEXT_SIZE, ClearTextOnFocus = false,
+			Name = "Row:" .. row.path, BackgroundColor3 = C.field, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0),
+			Size = UDim2.fromOffset(84, 26), TextColor3 = C.text, Font = FONT, TextSize = TEXT_SIZE, ClearTextOnFocus = false, ZIndex = 3,
 		}, f)
+		corner(box, 8)
+		stroke(box)
 		local function paint()
 			box.Text = tostring(getPath(state.cfg, row.path))
 		end
@@ -3677,166 +3849,497 @@ return function(env)
 		end)
 		refreshers[#refreshers + 1] = paint
 		paint()
+		return f
 	end
 
 	local BUILDERS = {
 		check = buildCheck, slider = buildSlider, enum = buildEnum, color = buildColor, bind = buildBind, key = buildKey, num = buildNum,
 	}
 
-	local function buildRows(parent, rows)
+	-- Builds the rows of one list and registers them for the search box and the dividers.
+	local function buildRows(parent, rows, pe, sub)
+		local group = {}
+		groups[#groups + 1] = group
 		for i, row in ipairs(rows) do
 			local builder = BUILDERS[row.k]
 			if builder then
-				builder(parent, row, i)
+				local f = builder(parent, row, i)
+				local entry = { frame = f, divider = f:FindFirstChild("Divider"), text = string.lower(tostring(row.label or "")), sub = sub }
+				group[#group + 1] = entry
+				pe.entries[#pe.entries + 1] = entry
 			end
 		end
 	end
 
-	-- ------------------------------------------------------------ panels
-	local function buildPanel(parent, spec, order)
-		local card = new("Frame", { Name = "Panel:" .. spec.path, BackgroundColor3 = C.panel, BorderSizePixel = 0, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 0), LayoutOrder = order }, parent)
-		stroke(card, C.line)
+	local function refreshDividers()
+		for _, group in ipairs(groups) do
+			local first = true
+			for _, e in ipairs(group) do
+				if e.frame.Visible then
+					if e.divider then
+						e.divider.Visible = not first
+					end
+					first = false
+				end
+			end
+		end
+	end
+
+	-- ------------------------------------------------------------ panels (a small caption, then a rounded card of rows)
+	local function newSection(parent, title, order, tabIndex)
+		local pe = { entries = {}, tab = tabIndex, title = string.lower(title) }
+		local section = new("Frame", {
+			Name = "Section:" .. title, BackgroundTransparency = 1, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 0), LayoutOrder = order,
+		}, parent)
+		vlist(section, 6)
+		local head = button(section, "", { Name = "Head", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 20), LayoutOrder = 1 })
+		label(head, string.upper(title), { Position = UDim2.fromOffset(6, 0), Size = UDim2.new(1, -40, 1, 0), Font = FONT_BOLD, TextSize = 12, TextColor3 = C.muted })
+		local chev = label(head, "v", { Position = UDim2.new(1, -20, 0, 0), Size = UDim2.fromOffset(14, 20), TextColor3 = C.muted, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Center })
+		local card = new("Frame", {
+			Name = "Panel:" .. title, BackgroundColor3 = C.panel, BackgroundTransparency = 0.45, BorderSizePixel = 0, AutomaticSize = Enum.AutomaticSize.Y,
+			Size = UDim2.new(1, 0, 0, 0), LayoutOrder = 2,
+		}, section)
+		corner(card, 12)
+		stroke(card)
 		vlist(card, 0)
-		local head = button(card, "", { Name = "Head", BackgroundColor3 = C.panel, Size = UDim2.new(1, 0, 0, 26), LayoutOrder = 1, TextXAlignment = Enum.TextXAlignment.Left })
-		local title = label(head, spec.title, { Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -30, 1, 0), Font = FONT_BOLD, TextColor3 = C.accent })
-		local chev = label(head, "v", { Position = UDim2.new(1, -20, 0, 0), Size = UDim2.fromOffset(14, 26), TextColor3 = C.muted, TextXAlignment = Enum.TextXAlignment.Center })
-		local body = new("Frame", { Name = "Body", BackgroundTransparency = 1, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 0), LayoutOrder = 2 }, card)
-		pad(body, 10, 4, 10, 10)
-		vlist(body, 6)
 		head.Activated:Connect(function()
-			body.Visible = not body.Visible
-			chev.Text = body.Visible and "v" or ">"
+			card.Visible = not card.Visible
+			if pe.caption then
+				pe.caption.Visible = card.Visible
+			end
+			chev.Text = card.Visible and "v" or ">"
 		end)
+		pe.section = section
+		pe.card = card
+		panelEntries[#panelEntries + 1] = pe
+		return pe, card
+	end
 
-		local function hintLabel(parent2, text, order2)
-			local l = label(parent2, text, { TextColor3 = C.muted, TextSize = 11, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 0), LayoutOrder = order2 })
-			return l
-		end
+	local function addCaption(pe, text)
+		local l = label(pe.section, text, {
+			Name = "Caption", TextColor3 = C.muted, TextSize = 12, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 0), LayoutOrder = 3,
+		})
+		pad(l, 6, 2)
+		pe.caption = l
+	end
 
-		if spec.hint then
-			hintLabel(body, spec.hint, 1)
-		end
+	local function buildPanel(parent, spec, order, tabIndex)
+		local pe, card = newSection(parent, spec.title, order, tabIndex)
 		if spec.subtabs then
-			local bar = new("Frame", { Name = "SubTabs", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22), LayoutOrder = 2 }, body)
-			new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, bar)
-			local pages = {}
-			local buttons = {}
+			local subs = {}
+			for _, st in ipairs(spec.subtabs) do
+				if #st.rows > 0 then
+					subs[#subs + 1] = st
+				end
+			end
+			local names, pages = {}, {}
+			for i, st in ipairs(subs) do
+				names[i] = st.name
+			end
+			local paintSeg
 			local function pick(i)
 				for j, page in ipairs(pages) do
 					page.Visible = j == i
-					buttons[j].BackgroundColor3 = j == i and C.box or C.field
-					buttons[j].TextColor3 = j == i and C.accent or C.muted
+				end
+				if paintSeg then
+					paintSeg(names[i])
 				end
 			end
-			for i, st in ipairs(spec.subtabs) do
-				local b = button(bar, st.name, { Name = "SubTab:" .. st.name, LayoutOrder = i, Size = UDim2.new(1 / #spec.subtabs, -2, 1, 0), TextSize = 11 })
-				buttons[i] = b
-				local page = new("Frame", { Name = "Page:" .. st.name, BackgroundTransparency = 1, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 0), LayoutOrder = 10 + i, Visible = false }, body)
-				vlist(page, 6)
-				if st.hint then
-					hintLabel(page, st.hint, 0)
-				end
-				buildRows(page, st.rows)
-				pages[i] = page
-				b.Activated:Connect(function()
+			if #subs > 1 then
+				local barRow = new("Frame", { Name = "SubTabs", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 46), LayoutOrder = 1 }, card)
+				local bar
+				bar, paintSeg = makeSegmented(barRow, names, UDim2.new(1, -28, 0, 30), function(option)
 					closePopup()
-					pick(i)
+					for j, n in ipairs(names) do
+						if n == option then
+							pick(j)
+						end
+					end
 				end)
+				bar.Position = UDim2.fromOffset(14, 8)
 			end
-			pick(1)
+			for i, st in ipairs(subs) do
+				local page = new("Frame", {
+					Name = "Page:" .. st.name, BackgroundTransparency = 1, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 0),
+					LayoutOrder = 10 + i, Visible = false,
+				}, card)
+				vlist(page, 0)
+				if st.hint then
+					local h = label(page, st.hint, {
+						TextColor3 = C.muted, TextSize = 12, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 0), LayoutOrder = 0,
+					})
+					pad(h, 14, 8)
+				end
+				buildRows(page, st.rows, pe, i)
+				pages[i] = page
+			end
+			pe.pickSub = pick
+			if #subs > 0 then
+				pick(1)
+			end
 		else
-			local rowsHolder = new("Frame", { BackgroundTransparency = 1, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 0), LayoutOrder = 3 }, body)
-			vlist(rowsHolder, 6)
-			buildRows(rowsHolder, spec.rows)
+			buildRows(card, spec.rows, pe, nil)
 		end
+		if spec.hint then
+			addCaption(pe, spec.hint)
+		end
+		return pe
+	end
+
+	-- A one-column panel with plain actions, for the Config page (not part of the UI spec).
+	local function buildActionPanel(parent, title, order, tabIndex, items)
+		local pe, card = newSection(parent, title, order, tabIndex)
+		local group = {}
+		groups[#groups + 1] = group
+		for i, item in ipairs(items) do
+			local f = makeRow(card, i)
+			rowLabel(f, item.label, 96, nil)
+			item.build(f)
+			local entry = { frame = f, divider = f:FindFirstChild("Divider"), text = string.lower(item.label) }
+			group[#group + 1] = entry
+			pe.entries[#pe.entries + 1] = entry
+		end
+		return pe
 	end
 
 	-- ------------------------------------------------------------ window
-	local WIN_W, WIN_H = 700, 500
+	local WIN_W, WIN_H = 960, 600
+	local SIDE_W = 200
+	local MINI_W, MINI_H = 280, 52
+
 	local win = new("Frame", {
-		Name = "Window", BackgroundColor3 = C.bg, BorderSizePixel = 0, Size = UDim2.fromOffset(WIN_W, WIN_H),
-		Position = UDim2.new(0.5, -WIN_W / 2, 0.5, -WIN_H / 2),
+		Name = "Window", BackgroundColor3 = C.white, BackgroundTransparency = 0.04, BorderSizePixel = 0, Size = UDim2.fromOffset(WIN_W, WIN_H),
 	}, gui)
-	stroke(win, C.line)
+	corner(win, 18)
+	stroke(win, C.white, 1, 0.8)
+	new("UIGradient", {
+		Rotation = 125,
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(52, 44, 110)),
+			ColorSequenceKeypoint.new(0.45, Color3.fromRGB(14, 14, 24)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(18, 44, 92)),
+		}),
+	}, win)
 
-	local top = new("Frame", { Name = "TopBar", BackgroundColor3 = C.panel, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 30) }, win)
-	label(top, "panel", { Position = UDim2.fromOffset(12, 0), Size = UDim2.fromOffset(60, 30), Font = FONT_BOLD, TextColor3 = C.accent, TextSize = 14 })
-	label(top, "Interface", { Position = UDim2.fromOffset(60, 0), Size = UDim2.fromOffset(80, 30), TextColor3 = C.muted })
-	local status = label(top, "", { Name = "Status", Position = UDim2.new(1, -300, 0, 0), Size = UDim2.fromOffset(150, 30), TextColor3 = C.muted, TextXAlignment = Enum.TextXAlignment.Right, TextSize = 11 })
+	-- The window shrinks to fit small screens and starts centered.
+	local uiScale = new("UIScale", { Scale = 1 }, win)
+	local function fitScale()
+		local sz = gui.AbsoluteSize
+		if sz.X > 0 and sz.Y > 0 then
+			uiScale.Scale = math.max(0.5, math.min(1, (sz.X - 40) / WIN_W, (sz.Y - 40) / WIN_H))
+		end
+	end
+	fitScale()
+	do
+		local sz = gui.AbsoluteSize
+		if sz.X <= 0 or sz.Y <= 0 then
+			sz = Vector2.new(1920, 1080)
+		end
+		win.Position = UDim2.fromOffset(math.floor((sz.X - WIN_W * uiScale.Scale) / 2), math.floor((sz.Y - WIN_H * uiScale.Scale) / 2))
+	end
+	connections[#connections + 1] = gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitScale)
 
-	local dragOffset = nil
-	top.InputBegan:Connect(function(input)
+	-- Drag strip over the title area.
+	local dragStrip = new("Frame", { Name = "DragStrip", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 90) }, win)
+	dragStrip.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 then
 			local m = UserInputService:GetMouseLocation()
-			dragOffset = Vector2.new(m.X - win.AbsolutePosition.X, m.Y - win.AbsolutePosition.Y)
+			local grab = Vector2.new(m.X - win.AbsolutePosition.X, m.Y - win.AbsolutePosition.Y)
 			activeDrag = function(x, y)
-				if dragOffset then
-					win.Position = UDim2.fromOffset(x - dragOffset.X, y - dragOffset.Y)
-				end
+				win.Position = UDim2.fromOffset(x - grab.X, y - grab.Y)
 			end
 		end
 	end)
 
-	local resetBtn = button(top, "Reset", { Name = "Reset", Size = UDim2.fromOffset(52, 20), Position = UDim2.new(1, -140, 0.5, -10), BackgroundColor3 = C.box, TextSize = 11 })
-	local unloadBtn = button(top, "Unload", { Name = "Unload", Size = UDim2.fromOffset(56, 20), Position = UDim2.new(1, -84, 0.5, -10), BackgroundColor3 = C.box, TextSize = 11, TextColor3 = C.bad })
-	local closeBtn = button(top, "x", { Name = "Close", Size = UDim2.fromOffset(22, 20), Position = UDim2.new(1, -24, 0.5, -10), BackgroundColor3 = C.box })
+	-- Sidebar: search, tabs, FPS and status.
+	local side = new("Frame", { Name = "Sidebar", BackgroundTransparency = 1, Size = UDim2.new(0, SIDE_W, 1, 0) }, win)
+	local sideLine = new("Frame", {
+		Name = "SideLine", BackgroundColor3 = C.white, BackgroundTransparency = 0.88, BorderSizePixel = 0, Position = UDim2.new(0, SIDE_W, 0, 0), Size = UDim2.new(0, 1, 1, 0),
+	}, win)
+	local miniLabel = label(win, "panel", {
+		Name = "MiniTitle", Position = UDim2.fromOffset(18, 0), Size = UDim2.new(1, -90, 1, 0), Font = FONT_BOLD, TextSize = 15, Visible = false,
+	})
 
-	local tabBar = new("Frame", { Name = "Tabs", BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 38), Size = UDim2.new(1, -20, 0, 26) }, win)
-	new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, tabBar)
+	local search = new("TextBox", {
+		Name = "Search", BackgroundColor3 = C.white, BackgroundTransparency = 0.9, BorderSizePixel = 0, Position = UDim2.fromOffset(14, 22), Size = UDim2.new(1, -28, 0, 38),
+		Text = "", PlaceholderText = "Search", PlaceholderColor3 = C.muted, TextColor3 = C.text, Font = FONT, TextSize = 15, ClearTextOnFocus = false,
+		TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 2,
+	}, side)
+	corner(search, 10)
+	pad(search, 38, 0, 10, 0)
+	label(side, "\240\159\148\141", {
+		Name = "SearchIcon", Position = UDim2.fromOffset(26, 22), Size = UDim2.fromOffset(20, 38), TextSize = 14, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 3,
+	})
 
-	local content = new("Frame", { Name = "Content", BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 70), Size = UDim2.new(1, -20, 1, -80), ClipsDescendants = true }, win)
+	local tabList = new("Frame", { Name = "Tabs", BackgroundTransparency = 1, Position = UDim2.fromOffset(14, 74), Size = UDim2.new(1, -28, 1, -150) }, side)
+	new("UIListLayout", { FillDirection = Enum.FillDirection.Vertical, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, tabList)
 
-	local tabButtons, tabPages = {}, {}
+	local fpsRow = new("Frame", { Name = "Fps", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 22, 1, -40), Size = UDim2.new(1, -44, 0, 20) }, side)
+	local fpsDot = new("Frame", { BackgroundColor3 = C.green, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.fromOffset(9, 9) }, fpsRow)
+	corner(fpsDot, 5)
+	local fpsLabel = label(fpsRow, "-- FPS", { Position = UDim2.fromOffset(18, 0), Size = UDim2.new(1, -18, 1, 0), TextColor3 = C.muted, TextSize = 14 })
+	local status = label(side, "", {
+		Name = "Status", AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 22, 1, -18), Size = UDim2.new(1, -44, 0, 16), TextColor3 = C.muted, TextSize = 11,
+	})
 
-	local function selectTab(i)
-		closePopup()
-		for j, page in ipairs(tabPages) do
-			page.Visible = j == i
-			tabButtons[j].BackgroundColor3 = j == i and C.box or C.field
-			tabButtons[j].TextColor3 = j == i and C.accent or C.muted
+	do
+		local acc, frames = 0, 0
+		connections[#connections + 1] = RunService.RenderStepped:Connect(function(dt)
+			if not gui.Enabled or not side.Visible then
+				return
+			end
+			acc = acc + dt
+			frames = frames + 1
+			if acc >= 0.5 then
+				fpsLabel.Text = string.format("%d FPS", math.floor(frames / acc + 0.5))
+				acc, frames = 0, 0
+			end
+		end)
+	end
+
+	-- Content: big title, subtitle, then the page of the selected tab.
+	local content = new("Frame", { Name = "Content", BackgroundTransparency = 1, Position = UDim2.fromOffset(SIDE_W + 1, 0), Size = UDim2.new(1, -(SIDE_W + 1), 1, 0) }, win)
+	local titleLbl = label(content, "", { Name = "Title", Position = UDim2.fromOffset(28, 24), Size = UDim2.new(1, -120, 0, 40), Font = FONT_BOLD, TextSize = 32 })
+	local subLbl = label(content, "", { Name = "Subtitle", Position = UDim2.fromOffset(28, 66), Size = UDim2.new(1, -120, 0, 20), TextColor3 = C.muted, TextSize = 15 })
+
+	-- Window buttons (red hides the menu, yellow folds it into a small bar).
+	local function dot(color, name, glyph, offsetX)
+		local d = button(win, glyph, {
+			Name = name, BackgroundColor3 = color, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, offsetX, 0, 18), Size = UDim2.fromOffset(16, 16),
+			ZIndex = 5, TextColor3 = Color3.fromRGB(70, 30, 20), Font = FONT_BOLD, TextSize = 12,
+		})
+		corner(d, 8)
+		return d
+	end
+	local closeBtn = dot(C.bad, "Close", "x", -18)
+	local minBtn = dot(C.yellow, "Minimize", "-", -42)
+
+	local minimized = false
+	local function setMinimized(v)
+		minimized = v
+		side.Visible = not v
+		sideLine.Visible = not v
+		content.Visible = not v
+		miniLabel.Visible = v
+		dragStrip.Size = v and UDim2.new(1, 0, 1, 0) or UDim2.new(1, 0, 0, 90)
+		win.Size = v and UDim2.fromOffset(MINI_W, MINI_H) or UDim2.fromOffset(WIN_W, WIN_H)
+		if v then
+			closePopup()
 		end
 	end
 
-	for i, tab in ipairs(SPEC.tabs) do
-		local b = button(tabBar, tab.label, { Name = "Tab:" .. tab.id, LayoutOrder = i, Size = UDim2.fromOffset(96, 26), TextSize = 12 })
-		tabButtons[i] = b
-		local page = new("ScrollingFrame", {
-			Name = "Page:" .. tab.id, BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.new(1, 0, 1, 0), Visible = false,
-			CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 4, ScrollingDirection = Enum.ScrollingDirection.Y,
-		}, content)
-		local cols = #tab.columns
-		local layout = new("Frame", { Name = "Columns", BackgroundTransparency = 1, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, -8, 0, 0) }, page)
-		new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, layout)
-		for ci, colPanels in ipairs(tab.columns) do
-			local col = new("Frame", { Name = "Col" .. ci, BackgroundTransparency = 1, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1 / cols, -8 * (cols - 1) / cols, 0, 0), LayoutOrder = ci }, layout)
-			vlist(col, 8)
-			for pi, panelSpec in ipairs(colPanels) do
-				buildPanel(col, panelSpec, pi)
-			end
+	-- Tabs.
+	local tabInfos = {}
+	local currentTab = 1
+
+	local function selectTab(i)
+		closePopup()
+		currentTab = i
+		for j, info in ipairs(tabInfos) do
+			local on = j == i
+			info.page.Visible = on
+			info.btn.BackgroundTransparency = on and 0 or 1
+			info.name.TextColor3 = on and C.white or C.text
+			info.name.Font = on and FONT_BOLD or FONT
 		end
-		tabPages[i] = page
+		titleLbl.Text = tabInfos[i].title
+		subLbl.Text = tabInfos[i].sub
+	end
+
+	local function addTab(i, id, title, meta, page)
+		local b = button(tabList, "", { Name = "Tab:" .. id, LayoutOrder = i, Size = UDim2.new(1, 0, 0, 42), BackgroundColor3 = C.accent, BackgroundTransparency = 1 })
+		corner(b, 10)
+		local tile = new("Frame", { BackgroundColor3 = meta.color, BorderSizePixel = 0, Position = UDim2.fromOffset(8, 7), Size = UDim2.fromOffset(28, 28) }, b)
+		corner(tile, 8)
+		label(tile, meta.icon, { Size = UDim2.new(1, 0, 1, 0), TextXAlignment = Enum.TextXAlignment.Center, TextSize = 15, TextColor3 = C.white })
+		local name = label(b, title, { Position = UDim2.fromOffset(46, 0), Size = UDim2.new(1, -52, 1, 0), TextSize = 14 })
+		tabInfos[i] = { btn = b, name = name, page = page, title = title, sub = meta.sub or "" }
 		b.Activated:Connect(function()
 			selectTab(i)
 		end)
 	end
+
+	local function newPage(id)
+		return new("ScrollingFrame", {
+			Name = "Page:" .. id, BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(28, 104), Size = UDim2.new(1, -52, 1, -120),
+			Visible = false, CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 3,
+			ScrollingDirection = Enum.ScrollingDirection.Y, ClipsDescendants = true,
+		}, content)
+	end
+
+	local function newColumns(page, cols)
+		local layout = new("Frame", { Name = "Columns", BackgroundTransparency = 1, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, -12, 0, 0) }, page)
+		new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 16) }, layout)
+		local out = {}
+		for ci = 1, cols do
+			local col = new("Frame", {
+				Name = "Col" .. ci, BackgroundTransparency = 1, AutomaticSize = Enum.AutomaticSize.Y,
+				Size = UDim2.new(1 / cols, -16 * (cols - 1) / cols, 0, 0), LayoutOrder = ci,
+			}, layout)
+			vlist(col, 18)
+			out[ci] = col
+		end
+		return out
+	end
+
+	-- A tab with a single column of several panels is split in two columns of similar height, like the reference.
+	local function splitColumns(tab)
+		local panels = {}
+		for _, col in ipairs(tab.columns) do
+			for _, p in ipairs(col) do
+				panels[#panels + 1] = p
+			end
+		end
+		if #tab.columns ~= 1 or #panels < 2 then
+			return tab.columns
+		end
+		local function weight(p)
+			if p.rows then
+				return #p.rows + 1
+			end
+			local m = 0
+			for _, st in ipairs(p.subtabs) do
+				if #st.rows > m then
+					m = #st.rows
+				end
+			end
+			return m + 2
+		end
+		local total = 0
+		for _, p in ipairs(panels) do
+			total = total + weight(p)
+		end
+		local a, b, cum = {}, {}, 0
+		for _, p in ipairs(panels) do
+			if #a == 0 or cum + weight(p) / 2 < total / 2 then
+				a[#a + 1] = p
+				cum = cum + weight(p)
+			else
+				b[#b + 1] = p
+			end
+		end
+		if #b == 0 then
+			b[1] = table.remove(a)
+		end
+		return { a, b }
+	end
+
+	for i, tab in ipairs(SPEC.tabs) do
+		local meta = TAB_META[tab.id] or DEFAULT_META
+		local page = newPage(tab.id)
+		local columns = splitColumns(tab)
+		local cols = newColumns(page, #columns)
+		for ci, colPanels in ipairs(columns) do
+			for pi, panelSpec in ipairs(colPanels) do
+				buildPanel(cols[ci], panelSpec, pi, i)
+			end
+		end
+		addTab(i, tab.id, tab.label, meta, page)
+	end
+
+	-- Config tab (not in the UI spec): settings file and script control.
+	do
+		local i = #SPEC.tabs + 1
+		local page = newPage("config")
+		local cols = newColumns(page, 1)
+		buildActionPanel(cols[1], "Settings", 1, i, {
+			{
+				label = "Reset to defaults",
+				build = function(f)
+					local b = button(f, "Reset", { Name = "Reset", AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(84, 26), ZIndex = 3 })
+					corner(b, 8)
+					stroke(b)
+					b.Activated:Connect(function()
+						closePopup()
+						mergeInto(state.cfg, defaults)
+						refreshAll()
+						pendingAt = os.clock()
+						status.Text = "defaults restored"
+					end)
+				end,
+			},
+			{
+				label = "Unload script",
+				build = function(f)
+					local b = button(f, "Unload", { Name = "Unload", AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(84, 26), ZIndex = 3, TextColor3 = C.bad })
+					corner(b, 8)
+					stroke(b)
+					b.Activated:Connect(function()
+						env.unload("menu")
+					end)
+				end,
+			},
+			{
+				label = "Settings file",
+				build = function(f)
+					label(f, (type(writefile) == "function") and SAVE_FILE or "unavailable (no writefile)", {
+						AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(190, 20), TextColor3 = C.muted,
+						TextXAlignment = Enum.TextXAlignment.Right, TextSize = 12, ZIndex = 2,
+					})
+				end,
+			},
+			{
+				label = "Menu key",
+				build = function(f)
+					label(f, "RightShift / Insert", {
+						AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(190, 20), TextColor3 = C.muted,
+						TextXAlignment = Enum.TextXAlignment.Right, TextSize = 12, ZIndex = 2,
+					})
+				end,
+			},
+		})
+		addTab(i, "config", "Config", TAB_META.config, page)
+	end
+
+	-- Search: shows only matching rows (a panel title match shows the whole panel), jumps to the first tab that has a match.
+	local function applyFilter()
+		local q = string.match(string.lower(search.Text), "^%s*(.-)%s*$") or ""
+		local hits = {}
+		for _, pe in ipairs(panelEntries) do
+			local titleHit = q ~= "" and string.find(pe.title, q, 1, true) ~= nil
+			local any = false
+			local firstSub = nil
+			for _, e in ipairs(pe.entries) do
+				local hit = q == "" or titleHit or string.find(e.text, q, 1, true) ~= nil
+				e.frame.Visible = hit
+				if hit then
+					any = true
+					if not firstSub and e.sub then
+						firstSub = e.sub
+					end
+				end
+			end
+			pe.section.Visible = q == "" or any
+			if q ~= "" and any then
+				hits[pe.tab] = true
+				if firstSub and pe.pickSub then
+					pe.pickSub(firstSub)
+				end
+			end
+		end
+		if q ~= "" and not hits[currentTab] then
+			for i = 1, #tabInfos do
+				if hits[i] then
+					selectTab(i)
+					break
+				end
+			end
+		end
+		refreshDividers()
+	end
+	search:GetPropertyChangedSignal("Text"):Connect(applyFilter)
+
+	refreshDividers()
 	selectTab(1)
 
-	-- ------------------------------------------------------------ top bar buttons
+	-- ------------------------------------------------------------ window buttons
 	closeBtn.Activated:Connect(function()
 		closePopup()
 		gui.Enabled = false
 	end)
 
-	resetBtn.Activated:Connect(function()
-		closePopup()
-		mergeInto(state.cfg, defaults)
-		refreshAll()
-		pendingAt = os.clock()
-		status.Text = "defaults restored"
-	end)
-
-	unloadBtn.Activated:Connect(function()
-		env.unload("menu")
+	minBtn.Activated:Connect(function()
+		setMinimized(not minimized)
 	end)
 
 	-- Menu key and the debounce of applying changes.
