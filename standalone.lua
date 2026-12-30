@@ -63,6 +63,7 @@ local EMBEDDED_CONFIG = [==[
     "aimbot": {
       "enabled": false,
       "method": "Camera",
+      "teamCheck": false,
       "easingStyle": "Linear",
       "easingDirection": "InOut",
       "smoothness": {
@@ -460,6 +461,9 @@ local EMBEDDED_CONFIG = [==[
     "panicGround": {
       "enabled": false,
       "key": "X"
+    },
+    "streamproof": {
+      "enabled": false
     }
   }
 }
@@ -550,6 +554,60 @@ local function guard(name, fn, ...)
 	local ok, err = pcall(fn, ...)
 	if not ok then
 		warnOnce(name, name .. " failed: " .. tostring(err))
+	end
+end
+
+-- ---------------------------------------------------------------- streamproof
+-- Hiding the menu and the Drawing overlay from screen capture is executor-specific, and the call for YOUR executor is NOT KNOWN
+-- here, so none is assumed. STREAMPROOF.apply stays nil until you fill it with function(on, menuGui) ... end for your executor.
+-- While it is nil, turning Streamproof on hides nothing: it only prints the executor globals whose name contains "stream",
+-- "capture" or "recording" (they are listed, never called) so you can find the right one.
+local STREAMPROOF = { apply = nil, listed = false, active = false }
+
+function STREAMPROOF.list()
+	if STREAMPROOF.listed then
+		return
+	end
+	STREAMPROOF.listed = true
+	local found = {}
+	local function scan(tbl, prefix)
+		for k, v in pairs(tbl) do
+			if type(k) == "string" and isFn(v) then
+				local name = string.lower(k)
+				if string.find(name, "stream", 1, true) or string.find(name, "capture", 1, true) or string.find(name, "recording", 1, true) then
+					found[#found + 1] = prefix .. k
+				end
+			end
+		end
+	end
+	pcall(scan, genv, "")
+	if type(syn) == "table" then
+		pcall(scan, syn, "syn.")
+	end
+	table.sort(found)
+	if #found == 0 then
+		warn("[panel] Streamproof: no executor global with stream/capture/recording in its name was found")
+	else
+		warn("[panel] Streamproof: candidates in this executor (not called): " .. table.concat(found, ", "))
+	end
+end
+
+function STREAMPROOF.set(on, gui)
+	if on == STREAMPROOF.active then
+		return
+	end
+	if STREAMPROOF.apply == nil then
+		if on then
+			warnOnce("streamproof", "Streamproof is on but STREAMPROOF.apply is not set for this executor, so nothing is hidden from capture")
+			STREAMPROOF.list()
+		end
+		return
+	end
+	local ok, err = pcall(STREAMPROOF.apply, on, gui)
+	if ok then
+		STREAMPROOF.active = on
+	else
+		warnOnce("streamproofApply", "Streamproof: STREAMPROOF.apply failed: " .. tostring(err))
 	end
 end
 
@@ -697,14 +755,20 @@ local function fovRadius(fov)
 	return math.huge
 end
 
--- origin: the screen point distances are measured from (the cursor by default).
-local function pickTarget(fov, requireVisible, origin)
+-- Teammates by Player.Team. With no teams in the game LocalPlayer.Team is nil and nobody counts as a teammate.
+local function sameTeam(ent)
+	local mine = LocalPlayer.Team
+	return mine ~= nil and ent.player.Team == mine
+end
+
+-- origin: the screen point distances are measured from (the cursor by default). teamCheck skips teammates.
+local function pickTarget(fov, requireVisible, origin, teamCheck)
 	local m = origin or UserInputService:GetMouseLocation()
 	local radius = fovRadius(fov)
 	local best, bestD
 	for _, ent in ipairs(playerEntities()) do
 		local v, on = Camera:WorldToViewportPoint(ent.root.Position)
-		if on then
+		if on and not (teamCheck and sameTeam(ent)) then
 			local d = (Vector2.new(v.X, v.Y) - m).Magnitude
 			if d <= radius and (bestD == nil or d < bestD) then
 				if (not requireVisible) or visibleFromCamera(ent.root) then
@@ -731,15 +795,18 @@ local function markTarget(ent)
 end
 
 -- Manual mode uses the locked target for everything; Automatic picks per call.
-local function targetFor(fov, origin)
+local function targetFor(fov, origin, teamCheck)
 	local sel = state.cfg.main.selection
 	if sel.mode == "Manual" then
 		if state.manualLock and not validEntity(state.manualLock) then
 			state.manualLock = nil
 		end
+		if teamCheck and state.manualLock and sameTeam(state.manualLock) then
+			return nil
+		end
 		return markTarget(state.manualLock)
 	end
-	return markTarget(pickTarget(fov or sel.fov, requireVisible(), origin))
+	return markTarget(pickTarget(fov or sel.fov, requireVisible(), origin, teamCheck))
 end
 
 -- Who the target highlight is drawn on: the Manual lock, or the last target a feature
@@ -859,7 +926,7 @@ local function stepAimbot()
 	if not a.checks[cameraMode()] then
 		return
 	end
-	local ent = targetFor(a.fov)
+	local ent = targetFor(a.fov, nil, a.teamCheck == true)
 	if not ent then
 		return
 	end
@@ -984,12 +1051,6 @@ local function releaseTrigger()
 			pcall(mouse1release)
 		end
 	end
-end
-
--- Teammates by Player.Team. With no teams in the game LocalPlayer.Team is nil and nobody counts as a teammate.
-local function sameTeam(ent)
-	local mine = LocalPlayer.Team
-	return mine ~= nil and ent.player.Team == mine
 end
 
 local function triggerEnemies(t)
@@ -1798,17 +1859,6 @@ local PFP_URL = "https://thumbnails.roblox.com/v1/users/avatar-headshot?size=48x
 local PFP_RETRY_SECONDS = 60
 local PFP_MAX_IN_FLIGHT = 3
 
-local R15_BONES = {
-	{ "Head", "UpperTorso" }, { "UpperTorso", "LowerTorso" },
-	{ "UpperTorso", "LeftUpperArm" }, { "LeftUpperArm", "LeftLowerArm" }, { "LeftLowerArm", "LeftHand" },
-	{ "UpperTorso", "RightUpperArm" }, { "RightUpperArm", "RightLowerArm" }, { "RightLowerArm", "RightHand" },
-	{ "LowerTorso", "LeftUpperLeg" }, { "LeftUpperLeg", "LeftLowerLeg" }, { "LeftLowerLeg", "LeftFoot" },
-	{ "LowerTorso", "RightUpperLeg" }, { "RightUpperLeg", "RightLowerLeg" }, { "RightLowerLeg", "RightFoot" },
-}
-local R6_BONES = {
-	{ "Head", "Torso" }, { "Torso", "Left Arm" }, { "Torso", "Right Arm" }, { "Torso", "Left Leg" }, { "Torso", "Right Leg" },
-}
-
 local BLACK = Color3.new(0, 0, 0)
 local hexCache, hexCacheCount = {}, 0
 
@@ -2044,17 +2094,103 @@ local function profileImage(userId)
 	return nil
 end
 
-local function drawSkeleton(o, ent, color)
-	local bones = ent.model:FindFirstChild("UpperTorso") and R15_BONES or R6_BONES
-	for i, pair in ipairs(bones) do
-		local a = ent.model:FindFirstChild(pair[1])
-		local b = ent.model:FindFirstChild(pair[2])
-		if a and b and a:IsA("BasePart") and b:IsA("BasePart") then
-			local va = Camera:WorldToViewportPoint(a.Position)
-			local vb = Camera:WorldToViewportPoint(b.Position)
-			if va.Z > 0 and vb.Z > 0 then
-				setLine(o, "bone" .. i, Vector2.new(va.X, va.Y), Vector2.new(vb.X, vb.Y), color, 4)
+-- Skeleton: bones run between the real joints of the rig (its Motor6D), so they follow the avatar's pose instead of the part centers.
+-- A joint's world position is Part1.CFrame * Motor6D.C1. Limb ends are the far end of the limb part along its local Y axis.
+-- Standard joint names only: R15 (Neck, Waist, Left/RightShoulder, Elbow, Wrist, Hip, Knee, Ankle) and R6 (Neck, "Left Shoulder", "Left Hip"...).
+local SKELETON = { motors = setmetatable({}, { __mode = "k" }) }
+
+function SKELETON.motorsOf(model)
+	local c = SKELETON.motors[model]
+	local now = os.clock()
+	-- A rig that has no Neck yet may still be loading: scan it again at most once a second.
+	if c == nil or (c.map.Neck == nil and now - c.at > 1) then
+		local map = {}
+		for _, d in ipairs(model:GetDescendants()) do
+			if d:IsA("Motor6D") then
+				map[d.Name] = d
 			end
+		end
+		c = { map = map, at = now }
+		SKELETON.motors[model] = c
+	end
+	return c.map
+end
+
+function SKELETON.joint(map, name)
+	local m = map[name]
+	if m and m.Parent then
+		local p1 = m.Part1
+		if p1 and p1:IsA("BasePart") then
+			return (p1.CFrame * m.C1).Position
+		end
+	end
+	return nil
+end
+
+function SKELETON.tip(model, partName)
+	local p = model:FindFirstChild(partName)
+	if p and p:IsA("BasePart") then
+		return p.CFrame:PointToWorldSpace(Vector3.new(0, -p.Size.Y / 2, 0))
+	end
+	return nil
+end
+
+-- Returns a list of { worldPointA, worldPointB }; a bone with a missing end is left out.
+function SKELETON.bones(model, map, r15)
+	local out = {}
+	local function bone(a, b)
+		if a and b then
+			out[#out + 1] = { a, b }
+		end
+	end
+	local head = model:FindFirstChild("Head")
+	local headPos = head and head:IsA("BasePart") and head.Position or nil
+	local neck = SKELETON.joint(map, "Neck")
+	if r15 then
+		local waist = SKELETON.joint(map, "Waist")
+		bone(headPos, neck)
+		bone(neck, waist)
+		for _, side in ipairs({ "Left", "Right" }) do
+			local sh = SKELETON.joint(map, side .. "Shoulder")
+			local el = SKELETON.joint(map, side .. "Elbow")
+			local wr = SKELETON.joint(map, side .. "Wrist")
+			bone(neck, sh)
+			bone(sh, el)
+			bone(el, wr)
+			bone(wr, SKELETON.tip(model, side .. "Hand"))
+			local hip = SKELETON.joint(map, side .. "Hip")
+			local kn = SKELETON.joint(map, side .. "Knee")
+			local an = SKELETON.joint(map, side .. "Ankle")
+			bone(waist, hip)
+			bone(hip, kn)
+			bone(kn, an)
+			bone(an, SKELETON.tip(model, side .. "Foot"))
+		end
+	else
+		local pelvis = SKELETON.tip(model, "Torso")
+		bone(headPos, neck)
+		bone(neck, pelvis)
+		for _, side in ipairs({ "Left", "Right" }) do
+			local sh = SKELETON.joint(map, side .. " Shoulder")
+			bone(neck, sh)
+			bone(sh, SKELETON.tip(model, side .. " Arm"))
+			local hip = SKELETON.joint(map, side .. " Hip")
+			bone(pelvis, hip)
+			bone(hip, SKELETON.tip(model, side .. " Leg"))
+		end
+	end
+	return out
+end
+
+local function drawSkeleton(o, ent, color)
+	local model = ent.model
+	local r15 = model:FindFirstChild("UpperTorso") ~= nil
+	local list = SKELETON.bones(model, SKELETON.motorsOf(model), r15)
+	for i, pair in ipairs(list) do
+		local va = Camera:WorldToViewportPoint(pair[1])
+		local vb = Camera:WorldToViewportPoint(pair[2])
+		if va.Z > 0 and vb.Z > 0 then
+			setLine(o, "bone" .. i, Vector2.new(va.X, va.Y), Vector2.new(vb.X, vb.Y), color, 4)
 		end
 	end
 end
@@ -2170,7 +2306,7 @@ local function drawEntityVisuals(ent, cfg, dist)
 		end
 	end
 
-	if ind.skeleton.enabled then
+	if ind.skeleton and ind.skeleton.enabled then
 		drawSkeleton(o, ent, elementColor(ent, ind.skeleton.color, esp, visible))
 	end
 
@@ -2243,7 +2379,7 @@ end
 local function anyEntityVisual(v)
 	local ind, h = v.indicators, v.health
 	return v.box.enabled or v.name.enabled or v.tracer.enabled or h.healthBar.enabled or h.healthText
-		or ind.distance.enabled or ind.equippedItem.enabled or ind.skeleton.enabled or ind.headDot.enabled or ind.profilePicture
+		or ind.distance.enabled or ind.equippedItem.enabled or (ind.skeleton and ind.skeleton.enabled) or ind.headDot.enabled or ind.profilePicture
 end
 
 local function stepEntityVisuals(cfg, keyOk)
@@ -2362,7 +2498,8 @@ local function stepVisuals()
 		local p = esp.urbanReload.players
 		if p.enabled then
 			for _, ent in ipairs(playerEntities()) do
-				local shown = drawEntity(ent, color, p.maxDistance, p.box, function(dist)
+				local shown = not (esp.teamCheck and sameTeam(ent))
+					and drawEntity(ent, color, p.maxDistance, p.box, function(dist)
 					local parts = {}
 					parts[#parts + 1] = ent.player.Name
 					if p.weapon then
@@ -2466,6 +2603,9 @@ local function computeGated(cfg)
 	if c.aimbot.enabled and c.aimbot.method == "Mouse" and not caps.moveRel then
 		add("Aimbot (Mouse): executor lacks mousemoverel")
 	end
+	if c.aimbot.enabled and c.aimbot.teamCheck then
+		add("Aimbot Team Check: compares Player.Team; in a game without teams nobody counts as a teammate")
+	end
 	local sideUsed = false
 	local function walk(t)
 		for k, v in pairs(t) do
@@ -2504,6 +2644,9 @@ local function computeGated(cfg)
 	end
 	if anyEntityVisual(v) then
 		add("Visual Box / Name / Indicators / Health / Tracer: box height is fitted to the character's body parts and its width is 0.55 of the height (upright characters); Visible Check colors by a camera ray (visible / hidden colors), then Team Based Color, then each element's own color; Glow is a wider translucent ring; Health Based goes from red to the bar color; Distance is in studs. Unverified in-game")
+	end
+	if ind.skeleton and ind.skeleton.enabled then
+		add("Skeleton: bones join the rig's Motor6D joints (standard R15 / R6 names) and the far end of each hand, foot, arm and leg part; a custom rig without those joints draws partially or not at all. Unverified in-game")
 	end
 	if ind.profilePicture then
 		add("Profile Picture: needs HttpGet to thumbnails.roblox.com and a Drawing 'Image' that accepts PNG bytes in Data; unverified on your executor")
@@ -2587,6 +2730,9 @@ local function computeGated(cfg)
 	end
 	if u.reportSystem.enabled then
 		add("ReportSystem: game-specific (not implemented)")
+	end
+	if u.streamproof and u.streamproof.enabled and STREAMPROOF.apply == nil then
+		add("Streamproof: the executor call that hides the menu and the overlay from capture is not set (STREAMPROOF.apply); nothing is hidden")
 	end
 	if cfg.combat.triggerBot.enabled or cfg.combat.aimbot.enabled then
 		add("Prediction (velocity / division), Smoothness (1 / value per axis, Aimbot), FOV glow/fill/style, closestPoint.scale: interpreted as documented in the README; verify in-game")
@@ -2805,7 +2951,7 @@ if STANDALONE then
 -- It edits state.cfg in place; the features of main.lua read state.cfg every frame, so changes are live.
 -- Plain Lua 5.1 syntax (no Luau-only syntax) so it parses in any executor.
 
-local SPEC_JSON = [==[{"tabs":[{"id":"main","label":"General","columns":[[{"path":"main.selection","title":"Target Selection","hint":"Automatic picks the target for you. Manual locks one with the lock key.","rows":[{"k":"key","path":"main.selection.targetKey","label":"Lock key (Manual mode)"},{"k":"enum","path":"main.selection.mode","label":"Target mode","options":["Automatic","Manual"]}]},{"path":"main.display","title":"Color","rows":[{"k":"color","path":"main.display.primaryColor","label":"Main color"}]}]]},{"id":"combat","label":"Combat","columns":[[{"path":"combat.aimbot","title":"Aimbot","subtabs":[{"name":"Aimbot","rows":[{"k":"check","path":"combat.aimbot.enabled","label":"On","sw":[]},{"k":"enum","path":"combat.aimbot.method","label":"Method","options":["Camera","Mouse"]},{"k":"enum","path":"combat.aimbot.hitLocation.part","label":"Aim at","options":["Head","Body","Left Leg","Right Leg","Left Arm","Right Arm","Closest Part"],"help":"Closest Part picks, every time, the body part nearest to your cursor (head, torso, arms or legs)."},{"k":"check","path":"combat.aimbot.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.aimbot.activation.settings","label":"Key"}],"hint":"Pulls your aim toward the target. Use a key off means always on."},{"name":"Prediction","rows":[{"k":"check","path":"combat.aimbot.prediction.enabled","label":"Enabled","sw":[],"help":"Aims ahead of a moving target: the target velocity divided by X (horizontal) and Y (vertical) is added to the aim point. A bigger number predicts less."},{"k":"slider","path":"combat.aimbot.prediction.settings.x","label":"X (Division)","min":1,"max":20,"step":0.01},{"k":"slider","path":"combat.aimbot.prediction.settings.y","label":"Y (Division)","min":1,"max":20,"step":0.01}]},{"name":"Smoothness","rows":[{"k":"check","path":"combat.aimbot.smoothness.enabled","label":"Enabled","sw":[]},{"k":"slider","path":"combat.aimbot.smoothness.x","label":"Smoothness X","min":1,"max":20,"step":0.1},{"k":"slider","path":"combat.aimbot.smoothness.y","label":"Smoothness Y","min":1,"max":20,"step":0.1}]},{"name":"FOV","rows":[{"k":"check","path":"combat.aimbot.fov.enabled","label":"Enabled","sw":[{"path":"combat.aimbot.fov.color","label":"Color"},{"path":"combat.aimbot.fov.fillColor","label":"Fill color","op":"combat.aimbot.fov.fillOpacity"}]},{"k":"check","path":"combat.aimbot.fov.glow","label":"Glow","sw":[]},{"k":"check","path":"combat.aimbot.fov.filled","label":"Filled","sw":[]},{"k":"slider","path":"combat.aimbot.fov.size.x","label":"Size","min":1,"max":1000,"step":1},{"k":"enum","path":"combat.aimbot.fov.style","label":"Style","options":["Smooth"]}]}]},{"path":"combat.triggerBot","title":"Trigger Bot","hint":"Clicks for you while an enemy is under the cursor. Hitbox Mul 1.00 is the real hitbox; higher makes enemies easier to hit.","rows":[{"k":"check","path":"combat.triggerBot.enabled","label":"Enabled","sw":[]},{"k":"check","path":"combat.triggerBot.visibleCheck","label":"Visible Check","sw":[]},{"k":"check","path":"combat.triggerBot.teamCheck","label":"Team Check","sw":[]},{"k":"slider","path":"combat.triggerBot.hitboxMul","label":"Hitbox Mul","min":1,"max":5,"step":0.01},{"k":"slider","path":"combat.triggerBot.delayMs","label":"Delay (ms)","min":0,"max":500,"step":1},{"k":"slider","path":"combat.triggerBot.releaseMs","label":"Release (ms)","min":0,"max":500,"step":1},{"k":"slider","path":"combat.triggerBot.clickCooldown","label":"Seconds between clicks","min":0,"max":1,"step":0.01},{"k":"check","path":"combat.triggerBot.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.triggerBot.activation.settings","label":"Key"}]},{"path":"combat.hitboxExpander","title":"Hitbox Expander","hint":"Makes enemy hitboxes bigger.","rows":[{"k":"check","path":"combat.hitboxExpander.enabled","label":"On","sw":[]},{"k":"check","path":"combat.hitboxExpander.targetOnly","label":"Only my target","sw":[]},{"k":"enum","path":"combat.hitboxExpander.type","label":"Mode","options":["Multiply","Set"]},{"k":"slider","path":"combat.hitboxExpander.size.x","label":"Size X","min":1,"max":50,"step":0.5},{"k":"slider","path":"combat.hitboxExpander.size.y","label":"Size Y","min":1,"max":50,"step":0.5},{"k":"slider","path":"combat.hitboxExpander.size.z","label":"Size Z","min":1,"max":50,"step":0.5},{"k":"check","path":"combat.hitboxExpander.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.hitboxExpander.activation.settings","label":"Key"}]}]]},{"id":"character","label":"Movement","columns":[[{"path":"character.movement","title":"Movement","hint":"Speed Amount and Fly Amount multiply your walk speed: 1 is normal, 2 is double. Height is studs above the floor. Right-click a key to pick Hold / Toggle / Always / Click.","rows":[{"k":"check","path":"character.movement.noClip.enabled","label":"No-Clip","sw":[],"bind":"character.movement.noClip.activation"},{"k":"check","path":"character.movement.infJump.enabled","label":"Inf Jump","sw":[],"help":"Lets you jump again while you are in the air."},{"k":"check","path":"character.movement.clickTp.enabled","label":"Click TP","sw":[],"bind":"character.movement.clickTp.activation"},{"k":"check","path":"character.movement.speed.enabled","label":"Speed","sw":[],"bind":"character.movement.speed.activation"},{"k":"enum","path":"character.movement.speed.method","label":"Speed Method","options":["Velocity"]},{"k":"slider","path":"character.movement.speed.amount","label":"Speed Amount","min":1,"max":10,"step":0.1},{"k":"check","path":"character.movement.flight.enabled","label":"Flight","sw":[],"bind":"character.movement.flight.activation"},{"k":"enum","path":"character.movement.flight.method","label":"Fly Method","options":["Velocity"]},{"k":"slider","path":"character.movement.flight.amount","label":"Fly Amount","min":1,"max":10,"step":0.1},{"k":"check","path":"character.movement.jump.enabled","label":"Jump","sw":[],"tone":"warn"},{"k":"slider","path":"character.movement.jump.power","label":"Jump Power","min":0,"max":500,"step":1},{"k":"check","path":"character.movement.float.enabled","label":"Float","sw":[],"tone":"warn"},{"k":"slider","path":"character.movement.float.height","label":"Height","min":1,"max":20,"step":0.5}]}]]},{"id":"visual","label":"Visuals","columns":[[{"path":"visual.esp","title":"ESP","subtabs":[{"name":"ESP","rows":[{"k":"check","path":"visual.esp.enabled","label":"Enabled","sw":[]},{"k":"check","path":"visual.esp.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"visual.esp.activation.settings","label":"Key"},{"k":"check","path":"visual.esp.teamCheck","label":"Team Check","sw":[]},{"k":"check","path":"visual.esp.visibleCheck.enabled","label":"Visible Check","sw":[{"path":"visual.esp.visibleCheck.visibleColor","label":"Visible color"},{"path":"visual.esp.visibleCheck.hiddenColor","label":"Hidden color"}]},{"k":"check","path":"visual.esp.teamBasedColor","label":"Team Based Color","sw":[]},{"k":"check","path":"visual.esp.textGradient","label":"Text Gradient","sw":[]},{"k":"check","path":"visual.esp.textBackground","label":"Text Background","sw":[]},{"k":"check","path":"visual.esp.outline","label":"Outline","sw":[]},{"k":"check","path":"visual.esp.glow","label":"Glow","sw":[]},{"k":"check","path":"visual.esp.selfEsp","label":"Self ESP","sw":[]},{"k":"enum","path":"visual.esp.sizingType","label":"Sizing Type","options":["Bounding"]},{"k":"slider","path":"visual.esp.renderDistance","label":"Render Distance","min":0,"max":10000,"step":50},{"k":"check","path":"visual.esp.urbanReload.players.enabled","label":"Show players","sw":[]},{"k":"slider","path":"visual.esp.urbanReload.players.maxDistance","label":"Player max distance","min":50,"max":5000,"step":50},{"k":"check","path":"visual.esp.urbanReload.players.box","label":"Player boxes","sw":[]},{"k":"check","path":"visual.esp.urbanReload.players.distance","label":"Player distance","sw":[]},{"k":"check","path":"visual.esp.urbanReload.npcs.enabled","label":"Show NPCs","sw":[]},{"k":"slider","path":"visual.esp.urbanReload.npcs.maxDistance","label":"NPC max distance","min":50,"max":5000,"step":50},{"k":"check","path":"visual.esp.urbanReload.npcs.box","label":"NPC boxes","sw":[]}],"hint":"Draws boxes and names on players and NPCs."},{"name":"Crosshair","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Misc","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Flags","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."}]},{"path":"visual.box","title":"Box","rows":[{"k":"check","path":"visual.box.enabled","label":"Enabled","sw":[{"path":"visual.box.color","label":"Box color"},{"path":"visual.box.fillColor","label":"Fill color","op":"visual.box.fillOpacity"}]},{"k":"check","path":"visual.box.fill","label":"Fill Box","sw":[]},{"k":"enum","path":"visual.box.type","label":"Box Type","options":["2D"]}]},{"path":"visual.name","title":"Name","rows":[{"k":"check","path":"visual.name.enabled","label":"Enabled","sw":[{"path":"visual.name.color","label":"Name color"}]},{"k":"enum","path":"visual.name.type","label":"Type","options":["Name"]}]},{"path":"visual.fovCircle","title":"FOV Circle","hint":"Line thickness of every FOV circle. Each circle is turned on in the FOV tab of its feature.","rows":[{"k":"slider","path":"visual.fovCircle.thickness","label":"Line thickness","min":1,"max":10,"step":1}]},{"path":"visual.targetHighlight","title":"Target Highlight","hint":"Marks the target you are aiming at.","rows":[{"k":"check","path":"visual.targetHighlight.enabled","label":"On","sw":[{"path":"visual.targetHighlight.color","label":"Color","op":"visual.targetHighlight.opacity"}]},{"k":"check","path":"visual.targetHighlight.box","label":"Box","sw":[]},{"k":"check","path":"visual.targetHighlight.name","label":"Name","sw":[]}]}],[{"path":"visual.indicators","title":"Indicators","subtabs":[{"name":"Indicators","rows":[{"k":"check","path":"visual.indicators.distance.enabled","label":"Distance","sw":[{"path":"visual.indicators.distance.color","label":"Distance color"}]},{"k":"check","path":"visual.indicators.equippedItem.enabled","label":"Equipped Item","sw":[{"path":"visual.indicators.equippedItem.color","label":"Equipped item color"}]},{"k":"check","path":"visual.indicators.skeleton.enabled","label":"Skeleton","sw":[{"path":"visual.indicators.skeleton.color","label":"Skeleton color"}]},{"k":"check","path":"visual.indicators.headDot.enabled","label":"Head Dot","sw":[{"path":"visual.indicators.headDot.color","label":"Head dot color"}]},{"k":"check","path":"visual.indicators.headDotGlow","label":"Head Dot Glow","sw":[]},{"k":"check","path":"visual.indicators.profilePicture","label":"Profile Picture","sw":[]}]},{"name":"OOF Arrow","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Radar","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."}]},{"path":"visual.health","title":"Health","rows":[{"k":"check","path":"visual.health.healthBar.enabled","label":"Health Bar","sw":[{"path":"visual.health.healthBar.color","label":"Health bar color"}]},{"k":"check","path":"visual.health.healthBased","label":"Health Based","sw":[]},{"k":"check","path":"visual.health.healthText","label":"Health Text","sw":[]},{"k":"enum","path":"visual.health.textPos","label":"Text Pos","options":["Above Name"]}]},{"path":"visual.chams","title":"Chams","rows":[{"k":"enum","path":"visual.chams.mode","label":"Mode","options":["Default"]},{"k":"check","path":"visual.chams.enabled","label":"Enabled","sw":[{"path":"visual.chams.fillColor","label":"Fill color","op":"visual.chams.fillOpacity"},{"path":"visual.chams.outlineColor","label":"Outline color"}]},{"k":"check","path":"visual.chams.filled","label":"Filled","sw":[]},{"k":"enum","path":"visual.chams.renderingType","label":"Rendering Type","options":["Static"]}]},{"path":"visual.tracer","title":"Tracer","rows":[{"k":"check","path":"visual.tracer.enabled","label":"Enabled","sw":[{"path":"visual.tracer.color","label":"Tracer color"}]},{"k":"enum","path":"visual.tracer.origin","label":"Origin","options":["Top"]}]}]]},{"id":"utilities","label":"Safety","columns":[[{"path":"utilities.panicGround","title":"Panic Key","hint":"Press the key to unload the script.","rows":[{"k":"check","path":"utilities.panicGround.enabled","label":"On","sw":[]},{"k":"key","path":"utilities.panicGround.key","label":"Key"}]}]]}]}]==]
+local SPEC_JSON = [==[{"tabs":[{"id":"combat","label":"Combat","columns":[[{"path":"combat.aimbot","title":"Aimbot","subtabs":[{"name":"Aimbot","rows":[{"k":"check","path":"combat.aimbot.enabled","label":"On","sw":[]},{"k":"enum","path":"combat.aimbot.method","label":"Method","options":["Camera","Mouse"]},{"k":"enum","path":"combat.aimbot.hitLocation.part","label":"Aim at","options":["Head","Body","Left Leg","Right Leg","Left Arm","Right Arm","Closest Part"],"help":"Closest Part picks, every time, the body part nearest to your cursor (head, torso, arms or legs)."},{"k":"check","path":"combat.aimbot.teamCheck","label":"Team Check","sw":[],"help":"Skips your teammates (Player.Team) when the aimbot picks a target. In a game without teams nobody counts as a teammate."},{"k":"check","path":"combat.aimbot.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.aimbot.activation.settings","label":"Key"}],"hint":"Pulls your aim toward the target. Use a key off means always on."},{"name":"Prediction","rows":[{"k":"check","path":"combat.aimbot.prediction.enabled","label":"Enabled","sw":[],"help":"Aims ahead of a moving target: the target velocity divided by X (horizontal) and Y (vertical) is added to the aim point. A bigger number predicts less."},{"k":"slider","path":"combat.aimbot.prediction.settings.x","label":"X (Division)","min":1,"max":20,"step":0.01},{"k":"slider","path":"combat.aimbot.prediction.settings.y","label":"Y (Division)","min":1,"max":20,"step":0.01}]},{"name":"Smoothness","rows":[{"k":"check","path":"combat.aimbot.smoothness.enabled","label":"Enabled","sw":[]},{"k":"slider","path":"combat.aimbot.smoothness.x","label":"Smoothness X","min":1,"max":20,"step":0.1},{"k":"slider","path":"combat.aimbot.smoothness.y","label":"Smoothness Y","min":1,"max":20,"step":0.1}]},{"name":"FOV","rows":[{"k":"check","path":"combat.aimbot.fov.enabled","label":"Enabled","sw":[{"path":"combat.aimbot.fov.color","label":"Color"},{"path":"combat.aimbot.fov.fillColor","label":"Fill color","op":"combat.aimbot.fov.fillOpacity"}]},{"k":"check","path":"combat.aimbot.fov.glow","label":"Glow","sw":[]},{"k":"check","path":"combat.aimbot.fov.filled","label":"Filled","sw":[]},{"k":"slider","path":"combat.aimbot.fov.size.x","label":"Size","min":1,"max":1000,"step":1},{"k":"enum","path":"combat.aimbot.fov.style","label":"Style","options":["Smooth"]}]}]},{"path":"combat.triggerBot","title":"Trigger Bot","hint":"Clicks for you while an enemy is under the cursor. Hitbox Mul 1.00 is the real hitbox; higher makes enemies easier to hit.","rows":[{"k":"check","path":"combat.triggerBot.enabled","label":"Enabled","sw":[]},{"k":"check","path":"combat.triggerBot.visibleCheck","label":"Visible Check","sw":[]},{"k":"check","path":"combat.triggerBot.teamCheck","label":"Team Check","sw":[]},{"k":"slider","path":"combat.triggerBot.hitboxMul","label":"Hitbox Mul","min":1,"max":5,"step":0.01},{"k":"slider","path":"combat.triggerBot.delayMs","label":"Delay (ms)","min":0,"max":500,"step":1},{"k":"slider","path":"combat.triggerBot.releaseMs","label":"Release (ms)","min":0,"max":500,"step":1},{"k":"slider","path":"combat.triggerBot.clickCooldown","label":"Seconds between clicks","min":0,"max":1,"step":0.01},{"k":"check","path":"combat.triggerBot.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.triggerBot.activation.settings","label":"Key"}]},{"path":"combat.hitboxExpander","title":"Hitbox Expander","hint":"Makes enemy hitboxes bigger.","rows":[{"k":"check","path":"combat.hitboxExpander.enabled","label":"On","sw":[]},{"k":"check","path":"combat.hitboxExpander.targetOnly","label":"Only my target","sw":[]},{"k":"enum","path":"combat.hitboxExpander.type","label":"Mode","options":["Multiply","Set"]},{"k":"slider","path":"combat.hitboxExpander.size.x","label":"Size X","min":1,"max":50,"step":0.5},{"k":"slider","path":"combat.hitboxExpander.size.y","label":"Size Y","min":1,"max":50,"step":0.5},{"k":"slider","path":"combat.hitboxExpander.size.z","label":"Size Z","min":1,"max":50,"step":0.5},{"k":"check","path":"combat.hitboxExpander.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.hitboxExpander.activation.settings","label":"Key"}]}]]},{"id":"character","label":"Movement","columns":[[{"path":"character.movement","title":"Movement","hint":"Speed Amount and Fly Amount multiply your walk speed: 1 is normal, 2 is double. Height is studs above the floor. Right-click a key to pick Hold / Toggle / Always / Click.","rows":[{"k":"check","path":"character.movement.noClip.enabled","label":"No-Clip","sw":[],"bind":"character.movement.noClip.activation"},{"k":"check","path":"character.movement.infJump.enabled","label":"Inf Jump","sw":[],"help":"Lets you jump again while you are in the air."},{"k":"check","path":"character.movement.clickTp.enabled","label":"Click TP","sw":[],"bind":"character.movement.clickTp.activation"},{"k":"check","path":"character.movement.speed.enabled","label":"Speed","sw":[],"bind":"character.movement.speed.activation"},{"k":"enum","path":"character.movement.speed.method","label":"Speed Method","options":["Velocity"]},{"k":"slider","path":"character.movement.speed.amount","label":"Speed Amount","min":1,"max":10,"step":0.1},{"k":"check","path":"character.movement.flight.enabled","label":"Flight","sw":[],"bind":"character.movement.flight.activation"},{"k":"enum","path":"character.movement.flight.method","label":"Fly Method","options":["Velocity"]},{"k":"slider","path":"character.movement.flight.amount","label":"Fly Amount","min":1,"max":10,"step":0.1},{"k":"check","path":"character.movement.jump.enabled","label":"Jump","sw":[],"tone":"warn"},{"k":"slider","path":"character.movement.jump.power","label":"Jump Power","min":0,"max":500,"step":1},{"k":"check","path":"character.movement.float.enabled","label":"Float","sw":[],"tone":"warn"},{"k":"slider","path":"character.movement.float.height","label":"Height","min":1,"max":20,"step":0.5}]}]]},{"id":"visual","label":"Visuals","columns":[[{"path":"visual.esp","title":"ESP","subtabs":[{"name":"ESP","rows":[{"k":"check","path":"visual.esp.enabled","label":"Enabled","sw":[]},{"k":"check","path":"visual.esp.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"visual.esp.activation.settings","label":"Key"},{"k":"check","path":"visual.esp.teamCheck","label":"Team Check","sw":[],"help":"Hides the ESP of your teammates (Player.Team): boxes, names, health, indicators, chams and player boxes. In a game without teams nobody counts as a teammate."},{"k":"check","path":"visual.esp.visibleCheck.enabled","label":"Visible Check","sw":[{"path":"visual.esp.visibleCheck.visibleColor","label":"Visible color"},{"path":"visual.esp.visibleCheck.hiddenColor","label":"Hidden color"}]},{"k":"check","path":"visual.esp.teamBasedColor","label":"Team Based Color","sw":[]},{"k":"check","path":"visual.esp.textGradient","label":"Text Gradient","sw":[]},{"k":"check","path":"visual.esp.textBackground","label":"Text Background","sw":[]},{"k":"check","path":"visual.esp.outline","label":"Outline","sw":[]},{"k":"check","path":"visual.esp.glow","label":"Glow","sw":[]},{"k":"check","path":"visual.esp.selfEsp","label":"Self ESP","sw":[]},{"k":"enum","path":"visual.esp.sizingType","label":"Sizing Type","options":["Bounding"]},{"k":"slider","path":"visual.esp.renderDistance","label":"Render Distance","min":0,"max":10000,"step":50},{"k":"check","path":"visual.esp.urbanReload.players.enabled","label":"Show players","sw":[]},{"k":"slider","path":"visual.esp.urbanReload.players.maxDistance","label":"Player max distance","min":50,"max":5000,"step":50},{"k":"check","path":"visual.esp.urbanReload.players.box","label":"Player boxes","sw":[]},{"k":"check","path":"visual.esp.urbanReload.players.distance","label":"Player distance","sw":[]},{"k":"check","path":"visual.esp.urbanReload.npcs.enabled","label":"Show NPCs","sw":[]},{"k":"slider","path":"visual.esp.urbanReload.npcs.maxDistance","label":"NPC max distance","min":50,"max":5000,"step":50},{"k":"check","path":"visual.esp.urbanReload.npcs.box","label":"NPC boxes","sw":[]}],"hint":"Draws boxes and names on players and NPCs."},{"name":"Crosshair","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Misc","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Flags","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."}]},{"path":"visual.box","title":"Box","rows":[{"k":"check","path":"visual.box.enabled","label":"Enabled","sw":[{"path":"visual.box.color","label":"Box color"},{"path":"visual.box.fillColor","label":"Fill color","op":"visual.box.fillOpacity"}]},{"k":"check","path":"visual.box.fill","label":"Fill Box","sw":[]},{"k":"enum","path":"visual.box.type","label":"Box Type","options":["2D"]}]},{"path":"visual.name","title":"Name","rows":[{"k":"check","path":"visual.name.enabled","label":"Enabled","sw":[{"path":"visual.name.color","label":"Name color"}]},{"k":"enum","path":"visual.name.type","label":"Type","options":["Name"]}]},{"path":"visual.fovCircle","title":"FOV Circle","hint":"Line thickness of every FOV circle. Each circle is turned on in the FOV tab of its feature.","rows":[{"k":"slider","path":"visual.fovCircle.thickness","label":"Line thickness","min":1,"max":10,"step":1}]},{"path":"visual.targetHighlight","title":"Target Highlight","hint":"Marks the target you are aiming at.","rows":[{"k":"check","path":"visual.targetHighlight.enabled","label":"On","sw":[{"path":"visual.targetHighlight.color","label":"Color","op":"visual.targetHighlight.opacity"}]},{"k":"check","path":"visual.targetHighlight.box","label":"Box","sw":[]},{"k":"check","path":"visual.targetHighlight.name","label":"Name","sw":[]}]}],[{"path":"visual.indicators","title":"Indicators","subtabs":[{"name":"Indicators","rows":[{"k":"check","path":"visual.indicators.distance.enabled","label":"Distance","sw":[{"path":"visual.indicators.distance.color","label":"Distance color"}]},{"k":"check","path":"visual.indicators.equippedItem.enabled","label":"Equipped Item","sw":[{"path":"visual.indicators.equippedItem.color","label":"Equipped item color"}]},{"k":"check","path":"visual.indicators.skeleton.enabled","label":"Skeleton","sw":[{"path":"visual.indicators.skeleton.color","label":"Skeleton color"}]},{"k":"check","path":"visual.indicators.headDot.enabled","label":"Head Dot","sw":[{"path":"visual.indicators.headDot.color","label":"Head dot color"}]},{"k":"check","path":"visual.indicators.headDotGlow","label":"Head Dot Glow","sw":[]},{"k":"check","path":"visual.indicators.profilePicture","label":"Profile Picture","sw":[]}]},{"name":"OOF Arrow","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Radar","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."}]},{"path":"visual.health","title":"Health","rows":[{"k":"check","path":"visual.health.healthBar.enabled","label":"Health Bar","sw":[{"path":"visual.health.healthBar.color","label":"Health bar color"}]},{"k":"check","path":"visual.health.healthBased","label":"Health Based","sw":[]},{"k":"check","path":"visual.health.healthText","label":"Health Text","sw":[]},{"k":"enum","path":"visual.health.textPos","label":"Text Pos","options":["Above Name"]}]},{"path":"visual.chams","title":"Chams","rows":[{"k":"enum","path":"visual.chams.mode","label":"Mode","options":["Default"]},{"k":"check","path":"visual.chams.enabled","label":"Enabled","sw":[{"path":"visual.chams.fillColor","label":"Fill color","op":"visual.chams.fillOpacity"},{"path":"visual.chams.outlineColor","label":"Outline color"}]},{"k":"check","path":"visual.chams.filled","label":"Filled","sw":[]},{"k":"enum","path":"visual.chams.renderingType","label":"Rendering Type","options":["Static"]}]},{"path":"visual.tracer","title":"Tracer","rows":[{"k":"check","path":"visual.tracer.enabled","label":"Enabled","sw":[{"path":"visual.tracer.color","label":"Tracer color"}]},{"k":"enum","path":"visual.tracer.origin","label":"Origin","options":["Top"]}]}]]},{"id":"utilities","label":"Safety","columns":[[{"path":"utilities.panicGround","title":"Panic Key","hint":"Press the key to unload the script.","rows":[{"k":"check","path":"utilities.panicGround.enabled","label":"On","sw":[]},{"k":"key","path":"utilities.panicGround.key","label":"Key"}]},{"path":"utilities.streamproof","title":"Streamproof","hint":"Hides the menu and the overlay from screen capture. Needs the executor call set in STREAMPROOF.apply at the top of the script; until it is set, turning this on only prints candidate functions to the console.","rows":[{"k":"check","path":"utilities.streamproof.enabled","label":"Enabled","sw":[]}]}]]}]}]==]
 
 return function(env)
 	local state = env.state
@@ -2819,6 +2965,39 @@ return function(env)
 	local SAVE_FILE = "rbx-panel-config.json"
 	local TOGGLE_KEYS = { RightShift = true, Insert = true }
 	local APPLY_DELAY = 0.15
+
+	-- Legit preset for recording: values are my starting point, uncalibrated (Smoothness 10 means each frame closes 1/10 of the
+	-- remaining angle per axis). It only touches combat.aimbot and visual; mergeInto never adds keys and keeps types.
+	local LEGIT_PRESET = {
+		combat = {
+			aimbot = {
+				enabled = true,
+				method = "Camera",
+				teamCheck = true,
+				hitLocation = { part = "Body" },
+				smoothness = { enabled = true, x = 10, y = 10 },
+				prediction = { enabled = false },
+				activation = { enabled = true, settings = { type = "Hold", key = "MouseButton2" } },
+				fov = { enabled = true, filled = false, glow = false, size = { x = 120, y = 120, z = 120 } },
+			},
+		},
+		visual = {
+			esp = { enabled = false, teamCheck = true, renderDistance = 1500, visibleCheck = { enabled = true }, outline = false, glow = false },
+			box = { enabled = true, fill = false },
+			name = { enabled = true },
+			indicators = {
+				distance = { enabled = true },
+				equippedItem = { enabled = false },
+				headDot = { enabled = false },
+				headDotGlow = false,
+				profilePicture = false,
+			},
+			health = { healthBar = { enabled = true }, healthBased = true, healthText = false },
+			chams = { enabled = false },
+			tracer = { enabled = false },
+			targetHighlight = { enabled = false },
+		},
+	}
 
 	local okSpec, SPEC = pcall(HttpService.JSONDecode, HttpService, SPEC_JSON)
 	if not okSpec or type(SPEC) ~= "table" then
@@ -2851,7 +3030,6 @@ return function(env)
 
 	-- Sidebar entries: icon glyph, icon tile color and the subtitle under the page title. Tabs not listed here get DEFAULT_META.
 	local TAB_META = {
-		main = { sub = "Target selection and general behavior" },
 		combat = { sub = "Aimbot, trigger bot and hitbox assist" },
 		character = { sub = "Movement and character modifiers" },
 		visual = { sub = "ESP, chams and on-screen indicators" },
@@ -3109,11 +3287,16 @@ return function(env)
 		end
 	end
 
+	local afterApply = nil -- set once the ScreenGui exists
+
 	local function applyNow()
 		pendingAt = nil
 		state.version = state.version + 1
 		env.resetTransient()
 		writeSaved()
+		if afterApply then
+			afterApply()
+		end
 	end
 
 	local function refreshAll()
@@ -3228,6 +3411,13 @@ return function(env)
 		warn("[panel] menu: no place to put the window (gethui, CoreGui and PlayerGui all failed)")
 		return nil
 	end
+
+	afterApply = function()
+		local u = state.cfg.utilities
+		local sp = u and u.streamproof
+		env.applyStreamproof(sp ~= nil and sp.enabled == true, gui)
+	end
+	afterApply()
 
 	-- ------------------------------------------------------------ popups (one at a time) and tooltips
 	local overlay = new("Frame", { Name = "Overlay", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0), ZIndex = 100 }, gui)
@@ -4413,6 +4603,24 @@ return function(env)
 				end,
 			},
 			{
+				label = "Legit preset (video)",
+				build = function(f)
+					local b = button(f, "Apply", { Name = "LegitPreset", AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(84, 26), ZIndex = 3 })
+					corner(b, 8)
+					stroke(b)
+					b.Activated:Connect(function()
+						closePopup()
+						mergeInto(state.cfg.combat.aimbot, defaults.combat.aimbot)
+						mergeInto(state.cfg.visual, defaults.visual)
+						mergeInto(state.cfg, LEGIT_PRESET)
+						validate(state.cfg, defaults)
+						refreshAll()
+						pendingAt = os.clock()
+						status.Text = "legit preset applied"
+					end)
+				end,
+			},
+			{
 				label = "Unload script",
 				build = function(f)
 					local b = button(f, "Unload", { Name = "Unload", AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(84, 26), ZIndex = 3, TextColor3 = C.bad })
@@ -4539,6 +4747,7 @@ end
 				UserInputService = UserInputService,
 				RunService = RunService,
 				LocalPlayer = LocalPlayer,
+				applyStreamproof = STREAMPROOF.set,
 			})
 		end)
 	end
