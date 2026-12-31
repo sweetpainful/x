@@ -3460,7 +3460,7 @@ function library:window(properties)
 		tab_count = math.max(1, math.floor(tonumber(properties.tab_count or properties.tabs) or 3)),
 	}
 	local watermark_text = tostring(properties.watermark or properties.Watermark or cfg.name)
-	local watermark_user = (Players.LocalPlayer and Players.LocalPlayer.Name) or "unknown"
+	local watermark_user = (players.LocalPlayer and players.LocalPlayer.Name) or "unknown"
 	local watermark_fps = 60
 	local function watermark_line(fps_text)
 		return watermark_text .. " | " .. fps_text .. " fps | " .. watermark_user
@@ -3603,7 +3603,7 @@ function library:window(properties)
 	local fps_connection
 	do
 		local frames, elapsed = 0, 0
-		fps_connection = RunService.Heartbeat:Connect(function(dt)
+		fps_connection = run.Heartbeat:Connect(function(dt)
 			if not __holder.Parent then
 				fps_connection:Disconnect()
 				return
