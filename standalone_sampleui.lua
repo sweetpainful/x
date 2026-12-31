@@ -168,6 +168,30 @@ local EMBEDDED_CONFIG = [==[
       }
     }
   },
+  "rage": {
+    "silentAim": {
+      "enabled": false,
+      "wallbang": true,
+      "teamCheck": false,
+      "hitLocation": {
+        "part": "Head"
+      },
+      "fov": {
+        "enabled": true,
+        "color": "#ffffff",
+        "fillColor": "#000000",
+        "fillOpacity": 0.5,
+        "glow": false,
+        "filled": false,
+        "size": {
+          "x": 150,
+          "y": 150,
+          "z": 150
+        },
+        "style": "Smooth"
+      }
+    }
+  },
   "character": {
     "movement": {
       "noClip": {
@@ -1818,6 +1842,10 @@ local function stepFovCircles(cfg)
 		{ id = "aim", on = combat.aimbot.enabled, fov = combat.aimbot.fov },
 		{ id = "trigger", on = combat.triggerBot.enabled, fov = combat.triggerBot.fov },
 	}
+	local silent = cfg.rage and cfg.rage.silentAim
+	if silent then
+		entries[#entries + 1] = { id = "silent", on = silent.enabled, fov = silent.fov }
+	end
 	local m = UserInputService:GetMouseLocation()
 	for _, e in ipairs(entries) do
 		local fov = e.fov
@@ -2102,13 +2130,48 @@ do
 	end
 end
 
+-- The first time it finds no team field (for example while you are in a lobby), it prints every attribute and value object found on
+-- LocalPlayer, its character and one other player (TEAM_DUMP_MAX lines each), then again every TEAM_DUMP_EVERY seconds up to
+-- TEAM_DUMP_TIMES times, so a match that starts later still gets a dump. Read-only: it changes nothing.
+local TEAM_DUMP_MAX, TEAM_DUMP_EVERY, TEAM_DUMP_TIMES = 80, 20, 4
+
 local function espSameTeam(ent)
 	if LocalPlayer.Team ~= nil then
+		warnOnce("espTeamRoblox", "ESP Team Check compares Player.Team (yours: " .. tostring(LocalPlayer.Team.Name) .. ")")
 		return sameTeam(ent)
 	end
 	local mine, label = customTeamOf(LocalPlayer)
 	if mine == nil then
-		warnOnce("espTeamNone", "ESP Team Check: no team field found on LocalPlayer (no Roblox team, and no attribute or value with team, crew, clan, gang, squad or faction in its name), so nobody counts as a teammate. Tell me the path of the field that holds your team.")
+		warnOnce("espTeamNone", "ESP Team Check: no team field found on LocalPlayer (no Roblox team, and no attribute or value with team, crew, clan, gang, squad or faction in its name), so nobody counts as a teammate. Dumping the fields it can see, send me that log from inside a match.")
+		local now = os.clock()
+		state.teamDumps = state.teamDumps or 0
+		if state.teamDumps < TEAM_DUMP_TIMES and now - (state.teamDumpAt or -math.huge) >= TEAM_DUMP_EVERY then
+			state.teamDumpAt = now
+			state.teamDumps = state.teamDumps + 1
+			local function dump(root, depth, out)
+				for name, value in pairs(root:GetAttributes()) do
+					out[#out + 1] = root:GetFullName() .. "@" .. name .. " = " .. tostring(value)
+				end
+				for _, child in ipairs(root:GetChildren()) do
+					if #out >= TEAM_DUMP_MAX then
+						return
+					end
+					if child:IsA("ValueBase") then
+						out[#out + 1] = child:GetFullName() .. " (" .. child.ClassName .. ") = " .. tostring(child.Value)
+					elseif depth > 0 and (child:IsA("Folder") or child:IsA("Configuration")) then
+						dump(child, depth - 1, out)
+					end
+				end
+			end
+			local roots = { { LocalPlayer, 3 }, { LocalPlayer.Character, 1 }, { ent.player, 3 }, { ent.player.Character, 1 } }
+			local out = {}
+			for _, r in ipairs(roots) do
+				if r[1] then
+					dump(r[1], r[2], out)
+				end
+			end
+			print("[panel] team fields seen (dump " .. state.teamDumps .. "/" .. TEAM_DUMP_TIMES .. ", LocalPlayer.Team = nil):\n" .. (#out > 0 and table.concat(out, "\n") or "(none)"))
+		end
 		return false
 	end
 	warnOnce("espTeamSrc", "ESP Team Check compares " .. tostring(label) .. " (yours: " .. tostring(mine) .. ")")
@@ -2868,6 +2931,10 @@ local function computeGated(cfg)
 	if c.aimbot.enabled and c.aimbot.method == "Mouse" and not caps.moveRel then
 		add("Aimbot (Mouse): executor lacks mousemoverel")
 	end
+	local sa = cfg.rage and cfg.rage.silentAim
+	if sa and sa.enabled then
+		add("Silent Aim: hooks Workspace:Raycast (needs hookmetamethod, getnamecallmethod, checkcaller) and redirects long rays that start near your camera. It only works if this game fires its shots with Workspace:Raycast and the server accepts the result; neither is verified. The console prints a line the first time a ray is redirected")
+	end
 	if c.aimbot.enabled and c.aimbot.teamCheck then
 		add("Aimbot Team Check: compares Player.Team; in a game without teams nobody counts as a teammate")
 	end
@@ -3038,9 +3105,146 @@ local function sendReport()
 	})
 end
 
+-- ---------------------------------------------------------------- Silent Aim (Rage tab)
+-- Hooks Workspace:Raycast. A ray that looks like a weapon shot (long, starting near the camera, not made by this script) is aimed at the
+-- chosen target instead, so the camera never moves. With Wallbang the ray's filter is replaced by an Include filter holding only the
+-- target's character, so walls cannot block it. Only Workspace:Raycast is covered: a game that shoots with another API (FindPartOnRay,
+-- a remote that sends its own hit data) is not affected, and a server that re-checks the shot can still reject it. NOT verified for Rivals:
+-- the console prints a line the first time a ray is redirected; no line after you shoot means the game does not use this path.
+-- SILENT_MIN_RAY and SILENT_MAX_ORIGIN are my starting values to tell shots from other raycasts, uncalibrated.
+-- The hook is installed once per executor session and stays in place after unload as a pass-through (genv.__PANEL_SILENT.handler = nil).
+do
+	local SILENT_MIN_RAY = 30
+	local SILENT_MAX_ORIGIN = 30
+	local silentParams = RaycastParams.new()
+	silentParams.FilterType = Enum.RaycastFilterType.Include
+
+	local function silentConfig()
+		local r = state.cfg and state.cfg.rage
+		local s = r and r.silentAim
+		if s and s.enabled then
+			return s
+		end
+		return nil
+	end
+
+	local function pickSilent(s)
+		local m = UserInputService:GetMouseLocation()
+		local radius = fovRadius(s.fov)
+		local needVisible = (not s.wallbang) and requireVisible()
+		local best, bestD
+		for _, ent in ipairs(playerEntities()) do
+			if not (s.teamCheck and espSameTeam(ent)) then
+				local v, on = Camera:WorldToViewportPoint(ent.root.Position)
+				if on then
+					local d = (Vector2.new(v.X, v.Y) - m).Magnitude
+					if d <= radius and (bestD == nil or d < bestD) and ((not needVisible) or visibleFromCamera(ent.root)) then
+						best, bestD = ent, d
+					end
+				end
+			end
+		end
+		return best
+	end
+
+	-- Returns the replacement origin, direction and params, or nil to leave the ray alone.
+	local function redirect(origin, direction, params)
+		if not state.live then
+			return nil
+		end
+		local s = silentConfig()
+		local ent = state.silentTarget
+		if not s or not ent or not validEntity(ent) or not Camera then
+			return nil
+		end
+		if direction.Magnitude < SILENT_MIN_RAY or (origin - Camera.CFrame.Position).Magnitude > SILENT_MAX_ORIGIN then
+			return nil
+		end
+		local part = aimPart(ent, s.hitLocation)
+		if not part then
+			return nil
+		end
+		local to = part.Position - origin
+		local dist = to.Magnitude
+		if dist < 1e-3 then
+			return nil
+		end
+		local newParams = params
+		if s.wallbang then
+			silentParams.FilterDescendantsInstances = { ent.model }
+			newParams = silentParams
+		end
+		warnOnce("silentFirst", "Silent Aim: redirected a Raycast (length " .. string.format("%.0f", direction.Magnitude) .. ") to " .. ent.player.Name)
+		return origin, to.Unit * math.max(direction.Magnitude, dist + 5), newParams
+	end
+
+	local canHook = isFn(hookmetamethod) and isFn(getnamecallmethod) and isFn(checkcaller)
+	local bridge = genv.__PANEL_SILENT
+	if canHook and not bridge then
+		local fresh = { handler = nil, hooked = false }
+		local okHook, errHook = pcall(function()
+			local old
+			local wrap = isFn(newcclosure) and newcclosure or function(f)
+				return f
+			end
+			old = hookmetamethod(game, "__namecall", wrap(function(self, ...)
+				local method = getnamecallmethod()
+				local handler = fresh.handler
+				if handler and method == "Raycast" and self == Workspace and not checkcaller() then
+					local origin, direction, params = ...
+					if typeof(origin) == "Vector3" and typeof(direction) == "Vector3" then
+						local okRedirect, o, d, p = pcall(handler, origin, direction, params)
+						if isFn(setnamecallmethod) then
+							setnamecallmethod(method)
+						end
+						if okRedirect and o then
+							return old(self, o, d, p)
+						end
+					end
+				end
+				return old(self, ...)
+			end))
+		end)
+		if okHook then
+			fresh.hooked = true
+			genv.__PANEL_SILENT = fresh
+			bridge = fresh
+		else
+			warn("[panel] Silent Aim: the __namecall hook could not be installed: " .. tostring(errHook))
+		end
+	end
+	if bridge then
+		bridge.handler = redirect
+		state.unloadHooks = state.unloadHooks or {}
+		state.unloadHooks[#state.unloadHooks + 1] = function()
+			bridge.handler = nil
+		end
+	end
+	caps.silentHook = bridge ~= nil and bridge.hooked == true
+
+	connections[#connections + 1] = RunService.RenderStepped:Connect(function()
+		if not state.live then
+			return
+		end
+		local s = silentConfig()
+		if not s or not Camera then
+			state.silentTarget = nil
+			return
+		end
+		if not caps.silentHook then
+			warnOnce("silentHook", "Silent Aim is on but this executor has no hookmetamethod / getnamecallmethod / checkcaller, or the hook failed; nothing is redirected")
+			return
+		end
+		guard("silentAim", function()
+			state.silentTarget = pickSilent(s)
+		end)
+	end)
+end
+
 local function resetTransient()
 	state.manualLock = nil
 	state.aimLock, state.mouseAim, state.mouseRes = nil, nil, nil
+	state.silentTarget = nil
 	state.current = nil
 	releaseTrigger()
 	trig.model, trig.since = nil, nil
@@ -3218,7 +3422,7 @@ if STANDALONE then
 -- The menu is generated from the UI spec (same tabs, panels and controls as before). It edits state.cfg in place; the features read
 -- state.cfg every frame, so changes are live. Everything outside the library is plain Lua 5.1 syntax; the library itself is Luau.
 
-local SPEC_JSON = [==[{"tabs":[{"id":"combat","label":"Combat","columns":[[{"path":"combat.aimbot","title":"Aimbot","subtabs":[{"name":"Aimbot","rows":[{"k":"check","path":"combat.aimbot.enabled","label":"On","sw":[]},{"k":"enum","path":"combat.aimbot.method","label":"Method","options":["Camera","Mouse"]},{"k":"enum","path":"combat.aimbot.hitLocation.part","label":"Aim at","options":["Head","Body","Left Leg","Right Leg","Left Arm","Right Arm","Closest Part"],"help":"Closest Part picks, every time, the body part nearest to your cursor (head, torso, arms or legs)."},{"k":"check","path":"combat.aimbot.teamCheck","label":"Team Check","sw":[],"help":"Skips your teammates (Player.Team) when the aimbot picks a target. In a game without teams nobody counts as a teammate."},{"k":"check","path":"combat.aimbot.stickyAim","label":"Sticky Aim","sw":[],"help":"Keeps the target you locked while the key is held, even if someone else gets closer to the cursor or enters the FOV."},{"k":"check","path":"combat.aimbot.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.aimbot.activation.settings","label":"Key"}],"hint":"Pulls your aim toward the target. Use a key off means always on."},{"name":"Prediction","rows":[{"k":"check","path":"combat.aimbot.prediction.enabled","label":"Enabled","sw":[],"help":"Aims ahead of a moving target: the target velocity divided by X (horizontal) and Y (vertical) is added to the aim point. A bigger number predicts less."},{"k":"slider","path":"combat.aimbot.prediction.settings.x","label":"X (Division)","min":1,"max":20,"step":0.01},{"k":"slider","path":"combat.aimbot.prediction.settings.y","label":"Y (Division)","min":1,"max":20,"step":0.01}]},{"name":"Smoothness","rows":[{"k":"check","path":"combat.aimbot.smoothness.enabled","label":"Enabled","sw":[]},{"k":"slider","path":"combat.aimbot.smoothness.x","label":"Smoothness X","min":1,"max":20,"step":0.1},{"k":"slider","path":"combat.aimbot.smoothness.y","label":"Smoothness Y","min":1,"max":20,"step":0.1}]},{"name":"FOV","rows":[{"k":"check","path":"combat.aimbot.fov.enabled","label":"Enabled","sw":[{"path":"combat.aimbot.fov.color","label":"Color"},{"path":"combat.aimbot.fov.fillColor","label":"Fill color","op":"combat.aimbot.fov.fillOpacity"}]},{"k":"check","path":"combat.aimbot.fov.glow","label":"Glow","sw":[]},{"k":"check","path":"combat.aimbot.fov.filled","label":"Filled","sw":[]},{"k":"slider","path":"combat.aimbot.fov.size.x","label":"Size","min":1,"max":1000,"step":1},{"k":"enum","path":"combat.aimbot.fov.style","label":"Style","options":["Smooth"]}]}]},{"path":"combat.triggerBot","title":"Trigger Bot","hint":"Clicks for you while an enemy is under the cursor. Hitbox Mul 1.00 is the real hitbox; higher makes enemies easier to hit.","rows":[{"k":"check","path":"combat.triggerBot.enabled","label":"Enabled","sw":[]},{"k":"check","path":"combat.triggerBot.visibleCheck","label":"Visible Check","sw":[]},{"k":"check","path":"combat.triggerBot.teamCheck","label":"Team Check","sw":[]},{"k":"slider","path":"combat.triggerBot.hitboxMul","label":"Hitbox Mul","min":1,"max":5,"step":0.01},{"k":"slider","path":"combat.triggerBot.delayMs","label":"Delay (ms)","min":0,"max":500,"step":1},{"k":"slider","path":"combat.triggerBot.releaseMs","label":"Release (ms)","min":0,"max":500,"step":1},{"k":"slider","path":"combat.triggerBot.clickCooldown","label":"Seconds between clicks","min":0,"max":1,"step":0.01},{"k":"check","path":"combat.triggerBot.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.triggerBot.activation.settings","label":"Key"}]},{"path":"combat.hitboxExpander","title":"Hitbox Expander","hint":"Makes enemy hitboxes bigger.","rows":[{"k":"check","path":"combat.hitboxExpander.enabled","label":"On","sw":[]},{"k":"check","path":"combat.hitboxExpander.targetOnly","label":"Only my target","sw":[]},{"k":"enum","path":"combat.hitboxExpander.type","label":"Mode","options":["Multiply","Set"]},{"k":"slider","path":"combat.hitboxExpander.size.x","label":"Size X","min":1,"max":50,"step":0.5},{"k":"slider","path":"combat.hitboxExpander.size.y","label":"Size Y","min":1,"max":50,"step":0.5},{"k":"slider","path":"combat.hitboxExpander.size.z","label":"Size Z","min":1,"max":50,"step":0.5},{"k":"check","path":"combat.hitboxExpander.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.hitboxExpander.activation.settings","label":"Key"}]}]]},{"id":"character","label":"Movement","columns":[[{"path":"character.movement","title":"Movement","hint":"Speed Amount and Fly Amount multiply your walk speed: 1 is normal, 2 is double. Height is studs above the floor. Right-click a key to pick Hold / Toggle / Always / Click.","rows":[{"k":"check","path":"character.movement.noClip.enabled","label":"No-Clip","sw":[],"bind":"character.movement.noClip.activation"},{"k":"check","path":"character.movement.infJump.enabled","label":"Inf Jump","sw":[],"help":"Lets you jump again while you are in the air."},{"k":"check","path":"character.movement.clickTp.enabled","label":"Click TP","sw":[],"bind":"character.movement.clickTp.activation"},{"k":"check","path":"character.movement.speed.enabled","label":"Speed","sw":[],"bind":"character.movement.speed.activation"},{"k":"enum","path":"character.movement.speed.method","label":"Speed Method","options":["Velocity"]},{"k":"slider","path":"character.movement.speed.amount","label":"Speed Amount","min":1,"max":10,"step":0.1},{"k":"check","path":"character.movement.flight.enabled","label":"Flight","sw":[],"bind":"character.movement.flight.activation"},{"k":"enum","path":"character.movement.flight.method","label":"Fly Method","options":["Velocity"]},{"k":"slider","path":"character.movement.flight.amount","label":"Fly Amount","min":1,"max":10,"step":0.1},{"k":"check","path":"character.movement.jump.enabled","label":"Jump","sw":[],"tone":"warn"},{"k":"slider","path":"character.movement.jump.power","label":"Jump Power","min":0,"max":500,"step":1},{"k":"check","path":"character.movement.float.enabled","label":"Float","sw":[],"tone":"warn"},{"k":"slider","path":"character.movement.float.height","label":"Height","min":1,"max":20,"step":0.5}]}]]},{"id":"visual","label":"Visuals","columns":[[{"path":"visual.esp","title":"ESP","subtabs":[{"name":"ESP","rows":[{"k":"check","path":"visual.esp.enabled","label":"Enabled","sw":[]},{"k":"check","path":"visual.esp.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"visual.esp.activation.settings","label":"Key"},{"k":"check","path":"visual.esp.teamCheck","label":"Team Check","sw":[],"help":"Hides the ESP of your teammates (Player.Team): boxes, names, health, indicators, chams and player boxes. In a game without teams nobody counts as a teammate."},{"k":"check","path":"visual.esp.visibleCheck.enabled","label":"Visible Check","sw":[{"path":"visual.esp.visibleCheck.visibleColor","label":"Visible color"},{"path":"visual.esp.visibleCheck.hiddenColor","label":"Hidden color"}]},{"k":"check","path":"visual.esp.teamBasedColor","label":"Team Based Color","sw":[]},{"k":"check","path":"visual.esp.textGradient","label":"Text Gradient","sw":[]},{"k":"check","path":"visual.esp.textBackground","label":"Text Background","sw":[]},{"k":"check","path":"visual.esp.outline","label":"Outline","sw":[]},{"k":"check","path":"visual.esp.glow","label":"Glow","sw":[]},{"k":"check","path":"visual.esp.selfEsp","label":"Self ESP","sw":[]},{"k":"enum","path":"visual.esp.sizingType","label":"Sizing Type","options":["Bounding"]},{"k":"slider","path":"visual.esp.renderDistance","label":"Render Distance","min":0,"max":10000,"step":50},{"k":"check","path":"visual.esp.urbanReload.players.enabled","label":"Show players","sw":[]},{"k":"slider","path":"visual.esp.urbanReload.players.maxDistance","label":"Player max distance","min":50,"max":5000,"step":50}],"hint":"Draws boxes and names on players and NPCs."},{"name":"Crosshair","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Misc","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Flags","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."}]},{"path":"visual.box","title":"Box","rows":[{"k":"check","path":"visual.box.enabled","label":"Enabled","sw":[{"path":"visual.box.color","label":"Box color"},{"path":"visual.box.fillColor","label":"Fill color","op":"visual.box.fillOpacity"}]},{"k":"check","path":"visual.box.fill","label":"Fill Box","sw":[]},{"k":"enum","path":"visual.box.type","label":"Box Type","options":["2D"]}]},{"path":"visual.name","title":"Name","rows":[{"k":"check","path":"visual.name.enabled","label":"Enabled","sw":[{"path":"visual.name.color","label":"Name color"}]},{"k":"enum","path":"visual.name.type","label":"Type","options":["Name"]}]},{"path":"visual.fovCircle","title":"FOV Circle","hint":"Line thickness of every FOV circle. Each circle is turned on in the FOV tab of its feature.","rows":[{"k":"slider","path":"visual.fovCircle.thickness","label":"Line thickness","min":1,"max":10,"step":1}]},{"path":"visual.targetHighlight","title":"Target Highlight","hint":"Marks the target you are aiming at.","rows":[{"k":"check","path":"visual.targetHighlight.enabled","label":"On","sw":[{"path":"visual.targetHighlight.color","label":"Color","op":"visual.targetHighlight.opacity"}]},{"k":"check","path":"visual.targetHighlight.box","label":"Box","sw":[]},{"k":"check","path":"visual.targetHighlight.name","label":"Name","sw":[]}]}],[{"path":"visual.indicators","title":"Indicators","subtabs":[{"name":"Indicators","rows":[{"k":"check","path":"visual.indicators.distance.enabled","label":"Distance","sw":[{"path":"visual.indicators.distance.color","label":"Distance color"}]},{"k":"check","path":"visual.indicators.equippedItem.enabled","label":"Equipped Item","sw":[{"path":"visual.indicators.equippedItem.color","label":"Equipped item color"}]},{"k":"check","path":"visual.indicators.skeleton.enabled","label":"Skeleton","sw":[{"path":"visual.indicators.skeleton.color","label":"Skeleton color"}]},{"k":"check","path":"visual.indicators.headDot.enabled","label":"Head Dot","sw":[{"path":"visual.indicators.headDot.color","label":"Head dot color"}]},{"k":"check","path":"visual.indicators.headDotGlow","label":"Head Dot Glow","sw":[]},{"k":"check","path":"visual.indicators.profilePicture","label":"Profile Picture","sw":[]}]},{"name":"OOF Arrow","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Radar","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."}]},{"path":"visual.health","title":"Health","rows":[{"k":"check","path":"visual.health.healthBar.enabled","label":"Health Bar","sw":[{"path":"visual.health.healthBar.color","label":"Health bar color"}]},{"k":"check","path":"visual.health.healthBased","label":"Health Based","sw":[]},{"k":"check","path":"visual.health.healthText","label":"Health Text","sw":[]},{"k":"enum","path":"visual.health.textPos","label":"Text Pos","options":["Above Name"]}]},{"path":"visual.chams","title":"Chams","rows":[{"k":"enum","path":"visual.chams.mode","label":"Mode","options":["Default"]},{"k":"check","path":"visual.chams.enabled","label":"Enabled","sw":[{"path":"visual.chams.fillColor","label":"Fill color","op":"visual.chams.fillOpacity"},{"path":"visual.chams.outlineColor","label":"Outline color"}]},{"k":"check","path":"visual.chams.filled","label":"Filled","sw":[]},{"k":"enum","path":"visual.chams.renderingType","label":"Rendering Type","options":["Static"]}]},{"path":"visual.tracer","title":"Tracer","rows":[{"k":"check","path":"visual.tracer.enabled","label":"Enabled","sw":[{"path":"visual.tracer.color","label":"Tracer color"}]},{"k":"enum","path":"visual.tracer.origin","label":"Origin","options":["Top"]}]}]]},{"id":"utilities","label":"Safety","columns":[[{"path":"utilities.panicGround","title":"Panic Key","hint":"Press the key to unload the script.","rows":[{"k":"check","path":"utilities.panicGround.enabled","label":"On","sw":[]},{"k":"key","path":"utilities.panicGround.key","label":"Key"}]},{"path":"utilities.streamproof","title":"Streamproof","hint":"Hides the menu and the overlay from screen capture. Needs the executor call set in STREAMPROOF.apply at the top of the script; until it is set, turning this on only prints candidate functions to the console.","rows":[{"k":"check","path":"utilities.streamproof.enabled","label":"Enabled","sw":[]}]}]]}]}]==]
+local SPEC_JSON = [==[{"tabs":[{"id":"combat","label":"Combat","columns":[[{"path":"combat.aimbot","title":"Aimbot","subtabs":[{"name":"Aimbot","rows":[{"k":"check","path":"combat.aimbot.enabled","label":"On","sw":[]},{"k":"enum","path":"combat.aimbot.method","label":"Method","options":["Camera","Mouse"]},{"k":"enum","path":"combat.aimbot.hitLocation.part","label":"Aim at","options":["Head","Body","Left Leg","Right Leg","Left Arm","Right Arm","Closest Part"],"help":"Closest Part picks, every time, the body part nearest to your cursor (head, torso, arms or legs)."},{"k":"check","path":"combat.aimbot.teamCheck","label":"Team Check","sw":[],"help":"Skips your teammates (Player.Team) when the aimbot picks a target. In a game without teams nobody counts as a teammate."},{"k":"check","path":"combat.aimbot.stickyAim","label":"Sticky Aim","sw":[],"help":"Keeps the target you locked while the key is held, even if someone else gets closer to the cursor or enters the FOV."},{"k":"check","path":"combat.aimbot.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.aimbot.activation.settings","label":"Key"}],"hint":"Pulls your aim toward the target. Use a key off means always on."},{"name":"Prediction","rows":[{"k":"check","path":"combat.aimbot.prediction.enabled","label":"Enabled","sw":[],"help":"Aims ahead of a moving target: the target velocity divided by X (horizontal) and Y (vertical) is added to the aim point. A bigger number predicts less."},{"k":"slider","path":"combat.aimbot.prediction.settings.x","label":"X (Division)","min":1,"max":20,"step":0.01},{"k":"slider","path":"combat.aimbot.prediction.settings.y","label":"Y (Division)","min":1,"max":20,"step":0.01}]},{"name":"Smoothness","rows":[{"k":"check","path":"combat.aimbot.smoothness.enabled","label":"Enabled","sw":[]},{"k":"slider","path":"combat.aimbot.smoothness.x","label":"Smoothness X","min":1,"max":20,"step":0.1},{"k":"slider","path":"combat.aimbot.smoothness.y","label":"Smoothness Y","min":1,"max":20,"step":0.1}]},{"name":"FOV","rows":[{"k":"check","path":"combat.aimbot.fov.enabled","label":"Enabled","sw":[{"path":"combat.aimbot.fov.color","label":"Color"},{"path":"combat.aimbot.fov.fillColor","label":"Fill color","op":"combat.aimbot.fov.fillOpacity"}]},{"k":"check","path":"combat.aimbot.fov.glow","label":"Glow","sw":[]},{"k":"check","path":"combat.aimbot.fov.filled","label":"Filled","sw":[]},{"k":"slider","path":"combat.aimbot.fov.size.x","label":"Size","min":1,"max":1000,"step":1},{"k":"enum","path":"combat.aimbot.fov.style","label":"Style","options":["Smooth"]}]}]},{"path":"combat.triggerBot","title":"Trigger Bot","hint":"Clicks for you while an enemy is under the cursor. Hitbox Mul 1.00 is the real hitbox; higher makes enemies easier to hit.","rows":[{"k":"check","path":"combat.triggerBot.enabled","label":"Enabled","sw":[]},{"k":"check","path":"combat.triggerBot.visibleCheck","label":"Visible Check","sw":[]},{"k":"check","path":"combat.triggerBot.teamCheck","label":"Team Check","sw":[]},{"k":"slider","path":"combat.triggerBot.hitboxMul","label":"Hitbox Mul","min":1,"max":5,"step":0.01},{"k":"slider","path":"combat.triggerBot.delayMs","label":"Delay (ms)","min":0,"max":500,"step":1},{"k":"slider","path":"combat.triggerBot.releaseMs","label":"Release (ms)","min":0,"max":500,"step":1},{"k":"slider","path":"combat.triggerBot.clickCooldown","label":"Seconds between clicks","min":0,"max":1,"step":0.01},{"k":"check","path":"combat.triggerBot.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.triggerBot.activation.settings","label":"Key"}]},{"path":"combat.hitboxExpander","title":"Hitbox Expander","hint":"Makes enemy hitboxes bigger.","rows":[{"k":"check","path":"combat.hitboxExpander.enabled","label":"On","sw":[]},{"k":"check","path":"combat.hitboxExpander.targetOnly","label":"Only my target","sw":[]},{"k":"enum","path":"combat.hitboxExpander.type","label":"Mode","options":["Multiply","Set"]},{"k":"slider","path":"combat.hitboxExpander.size.x","label":"Size X","min":1,"max":50,"step":0.5},{"k":"slider","path":"combat.hitboxExpander.size.y","label":"Size Y","min":1,"max":50,"step":0.5},{"k":"slider","path":"combat.hitboxExpander.size.z","label":"Size Z","min":1,"max":50,"step":0.5},{"k":"check","path":"combat.hitboxExpander.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.hitboxExpander.activation.settings","label":"Key"}]}]]},{"id":"character","label":"Movement","columns":[[{"path":"character.movement","title":"Movement","hint":"Speed Amount and Fly Amount multiply your walk speed: 1 is normal, 2 is double. Height is studs above the floor. Right-click a key to pick Hold / Toggle / Always / Click.","rows":[{"k":"check","path":"character.movement.noClip.enabled","label":"No-Clip","sw":[],"bind":"character.movement.noClip.activation"},{"k":"check","path":"character.movement.infJump.enabled","label":"Inf Jump","sw":[],"help":"Lets you jump again while you are in the air."},{"k":"check","path":"character.movement.clickTp.enabled","label":"Click TP","sw":[],"bind":"character.movement.clickTp.activation"},{"k":"check","path":"character.movement.speed.enabled","label":"Speed","sw":[],"bind":"character.movement.speed.activation"},{"k":"enum","path":"character.movement.speed.method","label":"Speed Method","options":["Velocity"]},{"k":"slider","path":"character.movement.speed.amount","label":"Speed Amount","min":1,"max":10,"step":0.1},{"k":"check","path":"character.movement.flight.enabled","label":"Flight","sw":[],"bind":"character.movement.flight.activation"},{"k":"enum","path":"character.movement.flight.method","label":"Fly Method","options":["Velocity"]},{"k":"slider","path":"character.movement.flight.amount","label":"Fly Amount","min":1,"max":10,"step":0.1},{"k":"check","path":"character.movement.jump.enabled","label":"Jump","sw":[],"tone":"warn"},{"k":"slider","path":"character.movement.jump.power","label":"Jump Power","min":0,"max":500,"step":1},{"k":"check","path":"character.movement.float.enabled","label":"Float","sw":[],"tone":"warn"},{"k":"slider","path":"character.movement.float.height","label":"Height","min":1,"max":20,"step":0.5}]}]]},{"id":"rage","label":"Rage","columns":[[{"path":"rage.silentAim","title":"Silent Aim","hint":"Redirects the game's shot raycast to the target without moving your camera. Wallbang makes the shot hit through walls. Needs hookmetamethod; whether the game accepts it is not verified.","rows":[{"k":"check","path":"rage.silentAim.enabled","label":"Enabled","sw":[]},{"k":"check","path":"rage.silentAim.wallbang","label":"Wallbang","sw":[],"help":"The redirected ray only collides with the target, so walls in between do not stop it."},{"k":"check","path":"rage.silentAim.teamCheck","label":"Team Check","sw":[]},{"k":"enum","path":"rage.silentAim.hitLocation.part","label":"Aim at","options":["Head","Body","Closest Part"]},{"k":"check","path":"rage.silentAim.fov.enabled","label":"FOV","sw":[{"path":"rage.silentAim.fov.color","label":"Color"}]},{"k":"slider","path":"rage.silentAim.fov.size.x","label":"FOV Size","min":1,"max":1000,"step":1}]}]]},{"id":"visual","label":"Visuals","columns":[[{"path":"visual.esp","title":"ESP","subtabs":[{"name":"ESP","rows":[{"k":"check","path":"visual.esp.enabled","label":"Enabled","sw":[]},{"k":"check","path":"visual.esp.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"visual.esp.activation.settings","label":"Key"},{"k":"check","path":"visual.esp.teamCheck","label":"Team Check","sw":[],"help":"Hides the ESP of your teammates (Player.Team): boxes, names, health, indicators, chams and player boxes. In a game without teams nobody counts as a teammate."},{"k":"check","path":"visual.esp.visibleCheck.enabled","label":"Visible Check","sw":[{"path":"visual.esp.visibleCheck.visibleColor","label":"Visible color"},{"path":"visual.esp.visibleCheck.hiddenColor","label":"Hidden color"}]},{"k":"check","path":"visual.esp.teamBasedColor","label":"Team Based Color","sw":[]},{"k":"check","path":"visual.esp.textGradient","label":"Text Gradient","sw":[]},{"k":"check","path":"visual.esp.textBackground","label":"Text Background","sw":[]},{"k":"check","path":"visual.esp.outline","label":"Outline","sw":[]},{"k":"check","path":"visual.esp.glow","label":"Glow","sw":[]},{"k":"check","path":"visual.esp.selfEsp","label":"Self ESP","sw":[]},{"k":"enum","path":"visual.esp.sizingType","label":"Sizing Type","options":["Bounding"]},{"k":"slider","path":"visual.esp.renderDistance","label":"Render Distance","min":0,"max":10000,"step":50},{"k":"check","path":"visual.esp.urbanReload.players.enabled","label":"Show players","sw":[]},{"k":"slider","path":"visual.esp.urbanReload.players.maxDistance","label":"Player max distance","min":50,"max":5000,"step":50}],"hint":"Draws boxes and names on players and NPCs."},{"name":"Crosshair","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Misc","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Flags","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."}]},{"path":"visual.box","title":"Box","rows":[{"k":"check","path":"visual.box.enabled","label":"Enabled","sw":[{"path":"visual.box.color","label":"Box color"},{"path":"visual.box.fillColor","label":"Fill color","op":"visual.box.fillOpacity"}]},{"k":"check","path":"visual.box.fill","label":"Fill Box","sw":[]},{"k":"enum","path":"visual.box.type","label":"Box Type","options":["2D"]}]},{"path":"visual.name","title":"Name","rows":[{"k":"check","path":"visual.name.enabled","label":"Enabled","sw":[{"path":"visual.name.color","label":"Name color"}]},{"k":"enum","path":"visual.name.type","label":"Type","options":["Name"]}]},{"path":"visual.fovCircle","title":"FOV Circle","hint":"Line thickness of every FOV circle. Each circle is turned on in the FOV tab of its feature.","rows":[{"k":"slider","path":"visual.fovCircle.thickness","label":"Line thickness","min":1,"max":10,"step":1}]},{"path":"visual.targetHighlight","title":"Target Highlight","hint":"Marks the target you are aiming at.","rows":[{"k":"check","path":"visual.targetHighlight.enabled","label":"On","sw":[{"path":"visual.targetHighlight.color","label":"Color","op":"visual.targetHighlight.opacity"}]},{"k":"check","path":"visual.targetHighlight.box","label":"Box","sw":[]},{"k":"check","path":"visual.targetHighlight.name","label":"Name","sw":[]}]}],[{"path":"visual.indicators","title":"Indicators","subtabs":[{"name":"Indicators","rows":[{"k":"check","path":"visual.indicators.distance.enabled","label":"Distance","sw":[{"path":"visual.indicators.distance.color","label":"Distance color"}]},{"k":"check","path":"visual.indicators.equippedItem.enabled","label":"Equipped Item","sw":[{"path":"visual.indicators.equippedItem.color","label":"Equipped item color"}]},{"k":"check","path":"visual.indicators.skeleton.enabled","label":"Skeleton","sw":[{"path":"visual.indicators.skeleton.color","label":"Skeleton color"}]},{"k":"check","path":"visual.indicators.headDot.enabled","label":"Head Dot","sw":[{"path":"visual.indicators.headDot.color","label":"Head dot color"}]},{"k":"check","path":"visual.indicators.headDotGlow","label":"Head Dot Glow","sw":[]},{"k":"check","path":"visual.indicators.profilePicture","label":"Profile Picture","sw":[]}]},{"name":"OOF Arrow","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Radar","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."}]},{"path":"visual.health","title":"Health","rows":[{"k":"check","path":"visual.health.healthBar.enabled","label":"Health Bar","sw":[{"path":"visual.health.healthBar.color","label":"Health bar color"}]},{"k":"check","path":"visual.health.healthBased","label":"Health Based","sw":[]},{"k":"check","path":"visual.health.healthText","label":"Health Text","sw":[]},{"k":"enum","path":"visual.health.textPos","label":"Text Pos","options":["Above Name"]}]},{"path":"visual.chams","title":"Chams","rows":[{"k":"enum","path":"visual.chams.mode","label":"Mode","options":["Default"]},{"k":"check","path":"visual.chams.enabled","label":"Enabled","sw":[{"path":"visual.chams.fillColor","label":"Fill color","op":"visual.chams.fillOpacity"},{"path":"visual.chams.outlineColor","label":"Outline color"}]},{"k":"check","path":"visual.chams.filled","label":"Filled","sw":[]},{"k":"enum","path":"visual.chams.renderingType","label":"Rendering Type","options":["Static"]}]},{"path":"visual.tracer","title":"Tracer","rows":[{"k":"check","path":"visual.tracer.enabled","label":"Enabled","sw":[{"path":"visual.tracer.color","label":"Tracer color"}]},{"k":"enum","path":"visual.tracer.origin","label":"Origin","options":["Top"]}]}]]},{"id":"utilities","label":"Safety","columns":[[{"path":"utilities.panicGround","title":"Panic Key","hint":"Press the key to unload the script.","rows":[{"k":"check","path":"utilities.panicGround.enabled","label":"On","sw":[]},{"k":"key","path":"utilities.panicGround.key","label":"Key"}]},{"path":"utilities.streamproof","title":"Streamproof","hint":"Hides the menu and the overlay from screen capture. Needs the executor call set in STREAMPROOF.apply at the top of the script; until it is set, turning this on only prints candidate functions to the console.","rows":[{"k":"check","path":"utilities.streamproof.enabled","label":"Enabled","sw":[]}]}]]}]}]==]
 
 local LIB_SOURCE = [==[
 local uis = game:GetService("UserInputService")
@@ -9206,7 +9410,7 @@ return function(env)
 	-- The spec tabs are grouped into the window tabs Combat, Movement, Visuals, Rage and Misc
 	-- (every other spec tab: Safety, plus the Config panel, goes to Misc). The library has no sub-tabs: each spec sub-tab that has rows
 	-- becomes its own section ("Aimbot", "Aimbot - Prediction", ...). Spec hints and help texts are not shown (no tooltips here).
-	local TAB_OF = { combat = "Combat", character = "Movement", visual = "Visuals" }
+	local TAB_OF = { combat = "Combat", character = "Movement", visual = "Visuals", rage = "Rage" }
 	local TAB_ORDER = { "Combat", "Movement", "Visuals", "Rage", "Misc" }
 	-- Tabs listed here are always shown, even with no panels in them yet (Rage has no features assigned).
 	local ALWAYS_SHOW = { Rage = true }
