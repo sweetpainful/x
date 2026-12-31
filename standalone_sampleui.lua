@@ -3015,12 +3015,12 @@ local themes = {
 	preset = {
 		["outline"] = rgb(32, 32, 38), --
 		["inline"] = rgb(60, 55, 75), --
-		["accent"] = rgb(255, 128, 0), --
+		["accent"] = rgb(0, 128, 255), --
 		["contrast"] = rgb(35, 35, 47),
 		["text"] = rgb(170, 170, 170),
 		["unselected_text"] = rgb(90, 90, 90),
 		["text_outline"] = rgb(0, 0, 0),
-		["glow"] = rgb(255, 128, 0),
+		["glow"] = rgb(0, 128, 255),
 	},
 	utility = {
 		["outline"] = {
@@ -3360,8 +3360,9 @@ function library:window(properties)
 	local cfg = {
 		name = properties.Name or properties.name or properties.Title or properties.title or "sp4m.wtf",
 		size = properties.Size or properties.size or dim2(0, 500, 0, 650),
+		tab_count = math.max(1, math.floor(tonumber(properties.tab_count or properties.tabs) or 3)),
 	}
-	local animated_text = library:animation(cfg.name)
+	local watermark_text = tostring(properties.watermark or properties.Watermark or cfg.name)
 	local __holder = library:create("Frame", {
 		Parent = library.gui,
 		Name = "",
@@ -3379,7 +3380,7 @@ function library:window(properties)
 		Active = true,
 		Draggable = true,
 		BorderColor3 = Color3.fromRGB(0, 0, 0),
-		Size = UDim2.new(0, ((#animated_text / 2) * 5) + 13, 0, 40),
+		Size = UDim2.new(0, (#watermark_text * 7) + 58, 0, 40), -- first estimate; fitted to the real text width below
 		BackgroundColor3 = Color3.fromRGB(40, 40, 40),
 	})
 
@@ -3449,7 +3450,7 @@ function library:window(properties)
 		FontFace = library.font,
 		TextColor3 = Color3.fromRGB(170, 170, 170),
 		BorderColor3 = Color3.fromRGB(0, 0, 0),
-		Text = "",
+		Text = watermark_text,
 		TextStrokeTransparency = 0.5,
 		Size = UDim2.new(0, 0, 1, 0),
 		Position = UDim2.new(0, 8, 0, 0),
@@ -3496,15 +3497,16 @@ function library:window(properties)
 
 	library:apply_theme(glow, "accent", "ImageColor3")
 
+	-- The watermark is static text. Once the label has been measured, the box is resized to fit it exactly
+	-- (label offset 8 + right padding 21 + the frame nesting 24 + 4 spare).
 	task.spawn(function()
-		while true do
-			if __holder.Visible then
-				for i = 1, #animated_text do
-					task.wait(0.2)
-					name.Text = animated_text[i]
-				end
+		for _ = 1, 40 do
+			local bounds = name.TextBounds.X
+			if bounds > 0 then
+				inline1.Size = UDim2.new(0, math.ceil(bounds) + 57, 0, 40)
+				return
 			end
-			task.wait(0.2)
+			task.wait(0.05)
 		end
 	end)
 	--
@@ -5441,7 +5443,8 @@ function library:tab(properties)
 		Text = cfg.name,
 		TextStrokeTransparency = 0.5,
 		BackgroundTransparency = 1,
-		Size = UDim2.new(0.3330000042915344, -4, 0, 22),
+		-- n buttons + (n - 1) gaps of 6 px fill the row exactly: n * (1/n, -6(n-1)/n) + 6(n-1) = full width
+		Size = UDim2.new(1 / (self.tab_count or 3), -(6 * ((self.tab_count or 3) - 1) / (self.tab_count or 3)), 0, 22),
 		BorderSizePixel = 0,
 		TextSize = 12,
 		BackgroundColor3 = Color3.fromRGB(255, 255, 255),
@@ -8856,11 +8859,13 @@ return function(env)
 	end
 
 	-- ------------------------------------------------------------ layout
-	-- The library lays its tab buttons out for three tabs, so the spec tabs are grouped into three: Combat, Visuals and Misc
-	-- (every other spec tab: Movement, Safety, plus the Config panel). The library has no sub-tabs: each spec sub-tab that has rows
+	-- The spec tabs are grouped into the window tabs Combat, Movement, Visuals, Rage and Misc
+	-- (every other spec tab: Safety, plus the Config panel, goes to Misc). The library has no sub-tabs: each spec sub-tab that has rows
 	-- becomes its own section ("Aimbot", "Aimbot - Prediction", ...). Spec hints and help texts are not shown (no tooltips here).
-	local TAB_OF = { combat = "Combat", visual = "Visuals" }
-	local TAB_ORDER = { "Combat", "Visuals", "Misc" }
+	local TAB_OF = { combat = "Combat", character = "Movement", visual = "Visuals" }
+	local TAB_ORDER = { "Combat", "Movement", "Visuals", "Rage", "Misc" }
+	-- Tabs listed here are always shown, even with no panels in them yet (Rage has no features assigned).
+	local ALWAYS_SHOW = { Rage = true }
 
 	local function sectionsOf(panel)
 		local out = {}
@@ -8879,7 +8884,7 @@ return function(env)
 	end
 
 	-- One entry per spec panel: build(tab, side) creates its sections in that column; weight balances the two columns.
-	local entriesOf = { Combat = {}, Visuals = {}, Misc = {} }
+	local entriesOf = { Combat = {}, Movement = {}, Visuals = {}, Rage = {}, Misc = {} }
 	for _, tabSpec in ipairs(SPEC.tabs) do
 		local target = entriesOf[TAB_OF[tabSpec.id] or "Misc"]
 		local twoColumns = #tabSpec.columns >= 2
@@ -8944,14 +8949,18 @@ return function(env)
 	}
 
 	-- ------------------------------------------------------------ window
-	window = library:window({ name = "panel" })
+	window = library:window({
+		name = "panel",
+		watermark = "made by joju | discord.gg/SrKfV3BNQS",
+		tab_count = #TAB_ORDER,
+	})
 	window.toggle_list(false) -- the library's keybind list follows its own key state, not the script's, so it is kept hidden
 	window.toggle_playerlist(false)
 
 	local firstTab = nil
 	for _, tabName in ipairs(TAB_ORDER) do
 		local entries = entriesOf[tabName]
-		if #entries > 0 then
+		if #entries > 0 or ALWAYS_SHOW[tabName] then
 			local tab = window:tab({ name = tabName })
 			firstTab = firstTab or tab
 			local wl, wr = 0, 0
