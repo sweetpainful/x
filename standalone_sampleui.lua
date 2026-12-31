@@ -1798,8 +1798,8 @@ end
 
 -- ---------------------------------------------------------------- entity visuals
 -- visual.box / name / indicators / health / tracer (Drawing library) and visual.chams (Highlight instances).
--- Each one draws as soon as its own switch is on: visual.esp.enabled is NOT required (it still drives urbanReload).
--- If visual.esp.activation is on, its key gates all of them. Players only (plus yourself with Self ESP).
+-- Each one draws only while visual.esp.enabled is on, and its own switch is on too.
+-- If visual.esp.activation is on, its key gates all of them as well. Players only (plus yourself with Self ESP).
 
 -- BEGIN visual-math
 local BOX_ASPECT = 0.55 -- 2D box width / height
@@ -1843,6 +1843,15 @@ local function headRadius(headSizeY, bodyStuds, boxHeightPx)
 		return nil
 	end
 	return math.min(math.max(headSizeY / 2 * boxHeightPx / bodyStuds, 2), 30)
+end
+
+-- Screen rectangle (x, y, w, h) from the extremes of a set of projected points; nil when no point was usable (the extremes are
+-- still math.huge / -math.huge) or any extreme is not finite.
+local function rectFromBounds(minX, minY, maxX, maxY)
+	if not (isFinite(minX) and isFinite(minY) and isFinite(maxX) and isFinite(maxY)) or maxX < minX or maxY < minY then
+		return nil
+	end
+	return minX, minY, maxX - minX, maxY - minY
 end
 -- END visual-math
 
@@ -1889,12 +1898,58 @@ local function visualEntities(esp)
 	return list
 end
 
--- Render Distance 0 means no limit. Team Check hides teammates (Player.Team; with no teams nobody is a teammate).
+-- ESP Team Check. While LocalPlayer.Team is set the game uses Roblox teams and Player.Team decides (sameTeam). While it is nil,
+-- a team stored as an attribute or a value object on the player or its character is compared instead.
+-- TEAM_FIELD_NAMES is a list of guesses, NOT verified for this game: the first name that exists with a non-empty value wins. Replace it with
+-- the real field name once it is known (see the diagnostic recipe).
+local TEAM_FIELD_NAMES = { "Team", "team", "TeamName", "Crew", "crew", "Clan", "clan" }
+local TEAM_CACHE_SECONDS = 0.5
+local teamCache = setmetatable({}, { __mode = "k" })
+
+local function fieldTeam(inst)
+	if not inst then
+		return nil
+	end
+	for _, fieldName in ipairs(TEAM_FIELD_NAMES) do
+		local a = inst:GetAttribute(fieldName)
+		if a ~= nil and a ~= "" and a ~= false then
+			return a
+		end
+		local child = inst:FindFirstChild(fieldName)
+		if child and child:IsA("ValueBase") then
+			local value = child.Value
+			if value ~= nil and value ~= "" and value ~= false then
+				return value
+			end
+		end
+	end
+	return nil
+end
+
+local function customTeamOf(player)
+	local now = os.clock()
+	local c = teamCache[player]
+	if not c or now - c.at >= TEAM_CACHE_SECONDS then
+		c = { at = now, value = fieldTeam(player) or fieldTeam(player.Character) or false }
+		teamCache[player] = c
+	end
+	return c.value or nil
+end
+
+local function espSameTeam(ent)
+	if LocalPlayer.Team ~= nil then
+		return sameTeam(ent)
+	end
+	local mine = customTeamOf(LocalPlayer)
+	return mine ~= nil and customTeamOf(ent.player) == mine
+end
+
+-- Render Distance 0 means no limit. Team Check hides teammates (espSameTeam).
 local function passesFilters(ent, esp, dist)
 	if esp.renderDistance > 0 and dist > esp.renderDistance then
 		return false
 	end
-	if esp.teamCheck and not ent.isSelf and sameTeam(ent) then
+	if esp.teamCheck and not ent.isSelf and espSameTeam(ent) then
 		return false
 	end
 	return true
@@ -1943,9 +1998,9 @@ local function bodyBounds(model)
 	return nil
 end
 
--- Sizing Type "Bounding": height from the real body parts, width BOX_ASPECT of the height. Returns x, y, w, h, bodyStuds, or nil
--- (behind the camera, not finite, under 1 px high).
-local function entityRect(ent)
+-- Fallback when the model has no usable body part: height from bodyBounds (or the root), width BOX_ASPECT of the height.
+-- Same return values as entityRect.
+local function entityRectFromHeight(ent)
 	local lo, hi = bodyBounds(ent.model)
 	local rp = ent.root.Position
 	if not lo then
@@ -1961,6 +2016,44 @@ local function entityRect(ent)
 		return nil
 	end
 	return x, y, w, h, hi - lo
+end
+
+local BOX_CORNERS = {
+	{ -1, -1, -1 }, { -1, -1, 1 }, { -1, 1, -1 }, { -1, 1, 1 },
+	{ 1, -1, -1 }, { 1, -1, 1 }, { 1, 1, -1 }, { 1, 1, 1 },
+}
+
+-- Sizing Type "Bounding": the screen rectangle around the eight corners of every visible body part (direct BasePart children, not
+-- HumanoidRootPart), so the box follows the pose: tall when standing, wide when lying down. Corners behind the camera are skipped.
+-- Returns x, y, w, h, bodyStuds (box height in studs at the player's depth, for the head dot size), or nil (root behind the camera,
+-- not finite, under 1 px).
+local function entityRect(ent)
+	local rootView = Camera:WorldToViewportPoint(ent.root.Position)
+	if rootView.Z <= 0 then
+		return nil
+	end
+	local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
+	for _, part in ipairs(ent.model:GetChildren()) do
+		if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" and part.Transparency < 1 then
+			local cf, half = part.CFrame, part.Size / 2
+			for _, c in ipairs(BOX_CORNERS) do
+				local v = Camera:WorldToViewportPoint(cf:PointToWorldSpace(Vector3.new(half.X * c[1], half.Y * c[2], half.Z * c[3])))
+				if v.Z > 0 and isFinite(v.X) and isFinite(v.Y) then
+					minX, minY = math.min(minX, v.X), math.min(minY, v.Y)
+					maxX, maxY = math.max(maxX, v.X), math.max(maxY, v.Y)
+				end
+			end
+		end
+	end
+	local x, y, w, h = rectFromBounds(minX, minY, maxX, maxY)
+	if not x then
+		return entityRectFromHeight(ent)
+	end
+	if w < 1 or h < 1 or w > 20000 or h > 20000 then
+		return nil
+	end
+	local pixelsPerStud = Camera.ViewportSize.Y / (2 * math.tan(math.rad(Camera.FieldOfView) / 2) * rootView.Z)
+	return x, y, w, h, h / pixelsPerStud
 end
 
 -- Drawing slots of one player: created when first needed, shown only on the frames they are used.
@@ -2485,7 +2578,9 @@ local function stepVisuals()
 	local cfg = state.cfg
 	local esp = cfg.visual.esp
 	local keyOk = not esp.activation.enabled or isActive("esp", esp.activation.settings)
-	guard("chams", stepChams, cfg, keyOk)
+	-- Nothing of the ESP draws unless ESP "Enabled" is on (and its key, when "Use a key" is on).
+	local espOn = esp.enabled and keyOk
+	guard("chams", stepChams, cfg, espOn)
 	if not caps.drawing then
 		return
 	end
@@ -2493,12 +2588,11 @@ local function stepVisuals()
 	local seen = {}
 	local color = colorFromHex(cfg.main.display.primaryColor)
 
-	local espOn = esp.enabled and keyOk
 	if espOn then
 		local p = esp.urbanReload.players
 		if p.enabled then
 			for _, ent in ipairs(playerEntities()) do
-				local shown = not (esp.teamCheck and sameTeam(ent))
+				local shown = not (esp.teamCheck and espSameTeam(ent))
 					and drawEntity(ent, color, p.maxDistance, p.box, function(dist)
 					local parts = {}
 					parts[#parts + 1] = ent.player.Name
@@ -2554,7 +2648,7 @@ local function stepVisuals()
 		end
 	end
 
-	guard("entityVisuals", stepEntityVisuals, cfg, keyOk)
+	guard("entityVisuals", stepEntityVisuals, cfg, espOn)
 	stepFovCircles(cfg)
 	stepTargetHighlight(cfg)
 
@@ -2633,8 +2727,11 @@ local function computeGated(cfg)
 	if entityOn and v.esp.activation.enabled then
 		add("Visual (Box, Name, Indicators, Health, Tracer, Chams): ESP 'Use a key' is on, so the ESP key gates all of them")
 	end
+	if entityOn and not v.esp.enabled then
+		add("Visual (Box, Name, Indicators, Health, Tracer, Chams): nothing is drawn until ESP 'Enabled' is on")
+	end
 	if entityOn and v.esp.teamCheck then
-		add("Visual Team Check: compares Player.Team; in a game without teams nobody counts as a teammate")
+		add("Visual Team Check: compares Player.Team; with no Roblox teams it compares an attribute or value named in TEAM_FIELD_NAMES (guesses, unverified for this game)")
 	end
 	if entityOn and v.esp.renderDistance <= 0 then
 		add("Visual Render Distance 0 is read as no limit")
@@ -2949,7 +3046,7 @@ if STANDALONE then
 -- The menu is generated from the UI spec (same tabs, panels and controls as before). It edits state.cfg in place; the features read
 -- state.cfg every frame, so changes are live. Everything outside the library is plain Lua 5.1 syntax; the library itself is Luau.
 
-local SPEC_JSON = [==[{"tabs":[{"id":"combat","label":"Combat","columns":[[{"path":"combat.aimbot","title":"Aimbot","subtabs":[{"name":"Aimbot","rows":[{"k":"check","path":"combat.aimbot.enabled","label":"On","sw":[]},{"k":"enum","path":"combat.aimbot.method","label":"Method","options":["Camera","Mouse"]},{"k":"enum","path":"combat.aimbot.hitLocation.part","label":"Aim at","options":["Head","Body","Left Leg","Right Leg","Left Arm","Right Arm","Closest Part"],"help":"Closest Part picks, every time, the body part nearest to your cursor (head, torso, arms or legs)."},{"k":"check","path":"combat.aimbot.teamCheck","label":"Team Check","sw":[],"help":"Skips your teammates (Player.Team) when the aimbot picks a target. In a game without teams nobody counts as a teammate."},{"k":"check","path":"combat.aimbot.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.aimbot.activation.settings","label":"Key"}],"hint":"Pulls your aim toward the target. Use a key off means always on."},{"name":"Prediction","rows":[{"k":"check","path":"combat.aimbot.prediction.enabled","label":"Enabled","sw":[],"help":"Aims ahead of a moving target: the target velocity divided by X (horizontal) and Y (vertical) is added to the aim point. A bigger number predicts less."},{"k":"slider","path":"combat.aimbot.prediction.settings.x","label":"X (Division)","min":1,"max":20,"step":0.01},{"k":"slider","path":"combat.aimbot.prediction.settings.y","label":"Y (Division)","min":1,"max":20,"step":0.01}]},{"name":"Smoothness","rows":[{"k":"check","path":"combat.aimbot.smoothness.enabled","label":"Enabled","sw":[]},{"k":"slider","path":"combat.aimbot.smoothness.x","label":"Smoothness X","min":1,"max":20,"step":0.1},{"k":"slider","path":"combat.aimbot.smoothness.y","label":"Smoothness Y","min":1,"max":20,"step":0.1}]},{"name":"FOV","rows":[{"k":"check","path":"combat.aimbot.fov.enabled","label":"Enabled","sw":[{"path":"combat.aimbot.fov.color","label":"Color"},{"path":"combat.aimbot.fov.fillColor","label":"Fill color","op":"combat.aimbot.fov.fillOpacity"}]},{"k":"check","path":"combat.aimbot.fov.glow","label":"Glow","sw":[]},{"k":"check","path":"combat.aimbot.fov.filled","label":"Filled","sw":[]},{"k":"slider","path":"combat.aimbot.fov.size.x","label":"Size","min":1,"max":1000,"step":1},{"k":"enum","path":"combat.aimbot.fov.style","label":"Style","options":["Smooth"]}]}]},{"path":"combat.triggerBot","title":"Trigger Bot","hint":"Clicks for you while an enemy is under the cursor. Hitbox Mul 1.00 is the real hitbox; higher makes enemies easier to hit.","rows":[{"k":"check","path":"combat.triggerBot.enabled","label":"Enabled","sw":[]},{"k":"check","path":"combat.triggerBot.visibleCheck","label":"Visible Check","sw":[]},{"k":"check","path":"combat.triggerBot.teamCheck","label":"Team Check","sw":[]},{"k":"slider","path":"combat.triggerBot.hitboxMul","label":"Hitbox Mul","min":1,"max":5,"step":0.01},{"k":"slider","path":"combat.triggerBot.delayMs","label":"Delay (ms)","min":0,"max":500,"step":1},{"k":"slider","path":"combat.triggerBot.releaseMs","label":"Release (ms)","min":0,"max":500,"step":1},{"k":"slider","path":"combat.triggerBot.clickCooldown","label":"Seconds between clicks","min":0,"max":1,"step":0.01},{"k":"check","path":"combat.triggerBot.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.triggerBot.activation.settings","label":"Key"}]},{"path":"combat.hitboxExpander","title":"Hitbox Expander","hint":"Makes enemy hitboxes bigger.","rows":[{"k":"check","path":"combat.hitboxExpander.enabled","label":"On","sw":[]},{"k":"check","path":"combat.hitboxExpander.targetOnly","label":"Only my target","sw":[]},{"k":"enum","path":"combat.hitboxExpander.type","label":"Mode","options":["Multiply","Set"]},{"k":"slider","path":"combat.hitboxExpander.size.x","label":"Size X","min":1,"max":50,"step":0.5},{"k":"slider","path":"combat.hitboxExpander.size.y","label":"Size Y","min":1,"max":50,"step":0.5},{"k":"slider","path":"combat.hitboxExpander.size.z","label":"Size Z","min":1,"max":50,"step":0.5},{"k":"check","path":"combat.hitboxExpander.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.hitboxExpander.activation.settings","label":"Key"}]}]]},{"id":"character","label":"Movement","columns":[[{"path":"character.movement","title":"Movement","hint":"Speed Amount and Fly Amount multiply your walk speed: 1 is normal, 2 is double. Height is studs above the floor. Right-click a key to pick Hold / Toggle / Always / Click.","rows":[{"k":"check","path":"character.movement.noClip.enabled","label":"No-Clip","sw":[],"bind":"character.movement.noClip.activation"},{"k":"check","path":"character.movement.infJump.enabled","label":"Inf Jump","sw":[],"help":"Lets you jump again while you are in the air."},{"k":"check","path":"character.movement.clickTp.enabled","label":"Click TP","sw":[],"bind":"character.movement.clickTp.activation"},{"k":"check","path":"character.movement.speed.enabled","label":"Speed","sw":[],"bind":"character.movement.speed.activation"},{"k":"enum","path":"character.movement.speed.method","label":"Speed Method","options":["Velocity"]},{"k":"slider","path":"character.movement.speed.amount","label":"Speed Amount","min":1,"max":10,"step":0.1},{"k":"check","path":"character.movement.flight.enabled","label":"Flight","sw":[],"bind":"character.movement.flight.activation"},{"k":"enum","path":"character.movement.flight.method","label":"Fly Method","options":["Velocity"]},{"k":"slider","path":"character.movement.flight.amount","label":"Fly Amount","min":1,"max":10,"step":0.1},{"k":"check","path":"character.movement.jump.enabled","label":"Jump","sw":[],"tone":"warn"},{"k":"slider","path":"character.movement.jump.power","label":"Jump Power","min":0,"max":500,"step":1},{"k":"check","path":"character.movement.float.enabled","label":"Float","sw":[],"tone":"warn"},{"k":"slider","path":"character.movement.float.height","label":"Height","min":1,"max":20,"step":0.5}]}]]},{"id":"visual","label":"Visuals","columns":[[{"path":"visual.esp","title":"ESP","subtabs":[{"name":"ESP","rows":[{"k":"check","path":"visual.esp.enabled","label":"Enabled","sw":[]},{"k":"check","path":"visual.esp.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"visual.esp.activation.settings","label":"Key"},{"k":"check","path":"visual.esp.teamCheck","label":"Team Check","sw":[],"help":"Hides the ESP of your teammates (Player.Team): boxes, names, health, indicators, chams and player boxes. In a game without teams nobody counts as a teammate."},{"k":"check","path":"visual.esp.visibleCheck.enabled","label":"Visible Check","sw":[{"path":"visual.esp.visibleCheck.visibleColor","label":"Visible color"},{"path":"visual.esp.visibleCheck.hiddenColor","label":"Hidden color"}]},{"k":"check","path":"visual.esp.teamBasedColor","label":"Team Based Color","sw":[]},{"k":"check","path":"visual.esp.textGradient","label":"Text Gradient","sw":[]},{"k":"check","path":"visual.esp.textBackground","label":"Text Background","sw":[]},{"k":"check","path":"visual.esp.outline","label":"Outline","sw":[]},{"k":"check","path":"visual.esp.glow","label":"Glow","sw":[]},{"k":"check","path":"visual.esp.selfEsp","label":"Self ESP","sw":[]},{"k":"enum","path":"visual.esp.sizingType","label":"Sizing Type","options":["Bounding"]},{"k":"slider","path":"visual.esp.renderDistance","label":"Render Distance","min":0,"max":10000,"step":50},{"k":"check","path":"visual.esp.urbanReload.players.enabled","label":"Show players","sw":[]},{"k":"slider","path":"visual.esp.urbanReload.players.maxDistance","label":"Player max distance","min":50,"max":5000,"step":50},{"k":"check","path":"visual.esp.urbanReload.players.box","label":"Player boxes","sw":[]},{"k":"check","path":"visual.esp.urbanReload.players.distance","label":"Player distance","sw":[]},{"k":"check","path":"visual.esp.urbanReload.npcs.enabled","label":"Show NPCs","sw":[]},{"k":"slider","path":"visual.esp.urbanReload.npcs.maxDistance","label":"NPC max distance","min":50,"max":5000,"step":50},{"k":"check","path":"visual.esp.urbanReload.npcs.box","label":"NPC boxes","sw":[]}],"hint":"Draws boxes and names on players and NPCs."},{"name":"Crosshair","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Misc","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Flags","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."}]},{"path":"visual.box","title":"Box","rows":[{"k":"check","path":"visual.box.enabled","label":"Enabled","sw":[{"path":"visual.box.color","label":"Box color"},{"path":"visual.box.fillColor","label":"Fill color","op":"visual.box.fillOpacity"}]},{"k":"check","path":"visual.box.fill","label":"Fill Box","sw":[]},{"k":"enum","path":"visual.box.type","label":"Box Type","options":["2D"]}]},{"path":"visual.name","title":"Name","rows":[{"k":"check","path":"visual.name.enabled","label":"Enabled","sw":[{"path":"visual.name.color","label":"Name color"}]},{"k":"enum","path":"visual.name.type","label":"Type","options":["Name"]}]},{"path":"visual.fovCircle","title":"FOV Circle","hint":"Line thickness of every FOV circle. Each circle is turned on in the FOV tab of its feature.","rows":[{"k":"slider","path":"visual.fovCircle.thickness","label":"Line thickness","min":1,"max":10,"step":1}]},{"path":"visual.targetHighlight","title":"Target Highlight","hint":"Marks the target you are aiming at.","rows":[{"k":"check","path":"visual.targetHighlight.enabled","label":"On","sw":[{"path":"visual.targetHighlight.color","label":"Color","op":"visual.targetHighlight.opacity"}]},{"k":"check","path":"visual.targetHighlight.box","label":"Box","sw":[]},{"k":"check","path":"visual.targetHighlight.name","label":"Name","sw":[]}]}],[{"path":"visual.indicators","title":"Indicators","subtabs":[{"name":"Indicators","rows":[{"k":"check","path":"visual.indicators.distance.enabled","label":"Distance","sw":[{"path":"visual.indicators.distance.color","label":"Distance color"}]},{"k":"check","path":"visual.indicators.equippedItem.enabled","label":"Equipped Item","sw":[{"path":"visual.indicators.equippedItem.color","label":"Equipped item color"}]},{"k":"check","path":"visual.indicators.skeleton.enabled","label":"Skeleton","sw":[{"path":"visual.indicators.skeleton.color","label":"Skeleton color"}]},{"k":"check","path":"visual.indicators.headDot.enabled","label":"Head Dot","sw":[{"path":"visual.indicators.headDot.color","label":"Head dot color"}]},{"k":"check","path":"visual.indicators.headDotGlow","label":"Head Dot Glow","sw":[]},{"k":"check","path":"visual.indicators.profilePicture","label":"Profile Picture","sw":[]}]},{"name":"OOF Arrow","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Radar","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."}]},{"path":"visual.health","title":"Health","rows":[{"k":"check","path":"visual.health.healthBar.enabled","label":"Health Bar","sw":[{"path":"visual.health.healthBar.color","label":"Health bar color"}]},{"k":"check","path":"visual.health.healthBased","label":"Health Based","sw":[]},{"k":"check","path":"visual.health.healthText","label":"Health Text","sw":[]},{"k":"enum","path":"visual.health.textPos","label":"Text Pos","options":["Above Name"]}]},{"path":"visual.chams","title":"Chams","rows":[{"k":"enum","path":"visual.chams.mode","label":"Mode","options":["Default"]},{"k":"check","path":"visual.chams.enabled","label":"Enabled","sw":[{"path":"visual.chams.fillColor","label":"Fill color","op":"visual.chams.fillOpacity"},{"path":"visual.chams.outlineColor","label":"Outline color"}]},{"k":"check","path":"visual.chams.filled","label":"Filled","sw":[]},{"k":"enum","path":"visual.chams.renderingType","label":"Rendering Type","options":["Static"]}]},{"path":"visual.tracer","title":"Tracer","rows":[{"k":"check","path":"visual.tracer.enabled","label":"Enabled","sw":[{"path":"visual.tracer.color","label":"Tracer color"}]},{"k":"enum","path":"visual.tracer.origin","label":"Origin","options":["Top"]}]}]]},{"id":"utilities","label":"Safety","columns":[[{"path":"utilities.panicGround","title":"Panic Key","hint":"Press the key to unload the script.","rows":[{"k":"check","path":"utilities.panicGround.enabled","label":"On","sw":[]},{"k":"key","path":"utilities.panicGround.key","label":"Key"}]},{"path":"utilities.streamproof","title":"Streamproof","hint":"Hides the menu and the overlay from screen capture. Needs the executor call set in STREAMPROOF.apply at the top of the script; until it is set, turning this on only prints candidate functions to the console.","rows":[{"k":"check","path":"utilities.streamproof.enabled","label":"Enabled","sw":[]}]}]]}]}]==]
+local SPEC_JSON = [==[{"tabs":[{"id":"combat","label":"Combat","columns":[[{"path":"combat.aimbot","title":"Aimbot","subtabs":[{"name":"Aimbot","rows":[{"k":"check","path":"combat.aimbot.enabled","label":"On","sw":[]},{"k":"enum","path":"combat.aimbot.method","label":"Method","options":["Camera","Mouse"]},{"k":"enum","path":"combat.aimbot.hitLocation.part","label":"Aim at","options":["Head","Body","Left Leg","Right Leg","Left Arm","Right Arm","Closest Part"],"help":"Closest Part picks, every time, the body part nearest to your cursor (head, torso, arms or legs)."},{"k":"check","path":"combat.aimbot.teamCheck","label":"Team Check","sw":[],"help":"Skips your teammates (Player.Team) when the aimbot picks a target. In a game without teams nobody counts as a teammate."},{"k":"check","path":"combat.aimbot.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.aimbot.activation.settings","label":"Key"}],"hint":"Pulls your aim toward the target. Use a key off means always on."},{"name":"Prediction","rows":[{"k":"check","path":"combat.aimbot.prediction.enabled","label":"Enabled","sw":[],"help":"Aims ahead of a moving target: the target velocity divided by X (horizontal) and Y (vertical) is added to the aim point. A bigger number predicts less."},{"k":"slider","path":"combat.aimbot.prediction.settings.x","label":"X (Division)","min":1,"max":20,"step":0.01},{"k":"slider","path":"combat.aimbot.prediction.settings.y","label":"Y (Division)","min":1,"max":20,"step":0.01}]},{"name":"Smoothness","rows":[{"k":"check","path":"combat.aimbot.smoothness.enabled","label":"Enabled","sw":[]},{"k":"slider","path":"combat.aimbot.smoothness.x","label":"Smoothness X","min":1,"max":20,"step":0.1},{"k":"slider","path":"combat.aimbot.smoothness.y","label":"Smoothness Y","min":1,"max":20,"step":0.1}]},{"name":"FOV","rows":[{"k":"check","path":"combat.aimbot.fov.enabled","label":"Enabled","sw":[{"path":"combat.aimbot.fov.color","label":"Color"},{"path":"combat.aimbot.fov.fillColor","label":"Fill color","op":"combat.aimbot.fov.fillOpacity"}]},{"k":"check","path":"combat.aimbot.fov.glow","label":"Glow","sw":[]},{"k":"check","path":"combat.aimbot.fov.filled","label":"Filled","sw":[]},{"k":"slider","path":"combat.aimbot.fov.size.x","label":"Size","min":1,"max":1000,"step":1},{"k":"enum","path":"combat.aimbot.fov.style","label":"Style","options":["Smooth"]}]}]},{"path":"combat.triggerBot","title":"Trigger Bot","hint":"Clicks for you while an enemy is under the cursor. Hitbox Mul 1.00 is the real hitbox; higher makes enemies easier to hit.","rows":[{"k":"check","path":"combat.triggerBot.enabled","label":"Enabled","sw":[]},{"k":"check","path":"combat.triggerBot.visibleCheck","label":"Visible Check","sw":[]},{"k":"check","path":"combat.triggerBot.teamCheck","label":"Team Check","sw":[]},{"k":"slider","path":"combat.triggerBot.hitboxMul","label":"Hitbox Mul","min":1,"max":5,"step":0.01},{"k":"slider","path":"combat.triggerBot.delayMs","label":"Delay (ms)","min":0,"max":500,"step":1},{"k":"slider","path":"combat.triggerBot.releaseMs","label":"Release (ms)","min":0,"max":500,"step":1},{"k":"slider","path":"combat.triggerBot.clickCooldown","label":"Seconds between clicks","min":0,"max":1,"step":0.01},{"k":"check","path":"combat.triggerBot.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.triggerBot.activation.settings","label":"Key"}]},{"path":"combat.hitboxExpander","title":"Hitbox Expander","hint":"Makes enemy hitboxes bigger.","rows":[{"k":"check","path":"combat.hitboxExpander.enabled","label":"On","sw":[]},{"k":"check","path":"combat.hitboxExpander.targetOnly","label":"Only my target","sw":[]},{"k":"enum","path":"combat.hitboxExpander.type","label":"Mode","options":["Multiply","Set"]},{"k":"slider","path":"combat.hitboxExpander.size.x","label":"Size X","min":1,"max":50,"step":0.5},{"k":"slider","path":"combat.hitboxExpander.size.y","label":"Size Y","min":1,"max":50,"step":0.5},{"k":"slider","path":"combat.hitboxExpander.size.z","label":"Size Z","min":1,"max":50,"step":0.5},{"k":"check","path":"combat.hitboxExpander.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.hitboxExpander.activation.settings","label":"Key"}]}]]},{"id":"character","label":"Movement","columns":[[{"path":"character.movement","title":"Movement","hint":"Speed Amount and Fly Amount multiply your walk speed: 1 is normal, 2 is double. Height is studs above the floor. Right-click a key to pick Hold / Toggle / Always / Click.","rows":[{"k":"check","path":"character.movement.noClip.enabled","label":"No-Clip","sw":[],"bind":"character.movement.noClip.activation"},{"k":"check","path":"character.movement.infJump.enabled","label":"Inf Jump","sw":[],"help":"Lets you jump again while you are in the air."},{"k":"check","path":"character.movement.clickTp.enabled","label":"Click TP","sw":[],"bind":"character.movement.clickTp.activation"},{"k":"check","path":"character.movement.speed.enabled","label":"Speed","sw":[],"bind":"character.movement.speed.activation"},{"k":"enum","path":"character.movement.speed.method","label":"Speed Method","options":["Velocity"]},{"k":"slider","path":"character.movement.speed.amount","label":"Speed Amount","min":1,"max":10,"step":0.1},{"k":"check","path":"character.movement.flight.enabled","label":"Flight","sw":[],"bind":"character.movement.flight.activation"},{"k":"enum","path":"character.movement.flight.method","label":"Fly Method","options":["Velocity"]},{"k":"slider","path":"character.movement.flight.amount","label":"Fly Amount","min":1,"max":10,"step":0.1},{"k":"check","path":"character.movement.jump.enabled","label":"Jump","sw":[],"tone":"warn"},{"k":"slider","path":"character.movement.jump.power","label":"Jump Power","min":0,"max":500,"step":1},{"k":"check","path":"character.movement.float.enabled","label":"Float","sw":[],"tone":"warn"},{"k":"slider","path":"character.movement.float.height","label":"Height","min":1,"max":20,"step":0.5}]}]]},{"id":"visual","label":"Visuals","columns":[[{"path":"visual.esp","title":"ESP","subtabs":[{"name":"ESP","rows":[{"k":"check","path":"visual.esp.enabled","label":"Enabled","sw":[]},{"k":"check","path":"visual.esp.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"visual.esp.activation.settings","label":"Key"},{"k":"check","path":"visual.esp.teamCheck","label":"Team Check","sw":[],"help":"Hides the ESP of your teammates (Player.Team): boxes, names, health, indicators, chams and player boxes. In a game without teams nobody counts as a teammate."},{"k":"check","path":"visual.esp.visibleCheck.enabled","label":"Visible Check","sw":[{"path":"visual.esp.visibleCheck.visibleColor","label":"Visible color"},{"path":"visual.esp.visibleCheck.hiddenColor","label":"Hidden color"}]},{"k":"check","path":"visual.esp.teamBasedColor","label":"Team Based Color","sw":[]},{"k":"check","path":"visual.esp.textGradient","label":"Text Gradient","sw":[]},{"k":"check","path":"visual.esp.textBackground","label":"Text Background","sw":[]},{"k":"check","path":"visual.esp.outline","label":"Outline","sw":[]},{"k":"check","path":"visual.esp.glow","label":"Glow","sw":[]},{"k":"check","path":"visual.esp.selfEsp","label":"Self ESP","sw":[]},{"k":"enum","path":"visual.esp.sizingType","label":"Sizing Type","options":["Bounding"]},{"k":"slider","path":"visual.esp.renderDistance","label":"Render Distance","min":0,"max":10000,"step":50},{"k":"check","path":"visual.esp.urbanReload.players.enabled","label":"Show players","sw":[]},{"k":"slider","path":"visual.esp.urbanReload.players.maxDistance","label":"Player max distance","min":50,"max":5000,"step":50}],"hint":"Draws boxes and names on players and NPCs."},{"name":"Crosshair","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Misc","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Flags","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."}]},{"path":"visual.box","title":"Box","rows":[{"k":"check","path":"visual.box.enabled","label":"Enabled","sw":[{"path":"visual.box.color","label":"Box color"},{"path":"visual.box.fillColor","label":"Fill color","op":"visual.box.fillOpacity"}]},{"k":"check","path":"visual.box.fill","label":"Fill Box","sw":[]},{"k":"enum","path":"visual.box.type","label":"Box Type","options":["2D"]}]},{"path":"visual.name","title":"Name","rows":[{"k":"check","path":"visual.name.enabled","label":"Enabled","sw":[{"path":"visual.name.color","label":"Name color"}]},{"k":"enum","path":"visual.name.type","label":"Type","options":["Name"]}]},{"path":"visual.fovCircle","title":"FOV Circle","hint":"Line thickness of every FOV circle. Each circle is turned on in the FOV tab of its feature.","rows":[{"k":"slider","path":"visual.fovCircle.thickness","label":"Line thickness","min":1,"max":10,"step":1}]},{"path":"visual.targetHighlight","title":"Target Highlight","hint":"Marks the target you are aiming at.","rows":[{"k":"check","path":"visual.targetHighlight.enabled","label":"On","sw":[{"path":"visual.targetHighlight.color","label":"Color","op":"visual.targetHighlight.opacity"}]},{"k":"check","path":"visual.targetHighlight.box","label":"Box","sw":[]},{"k":"check","path":"visual.targetHighlight.name","label":"Name","sw":[]}]}],[{"path":"visual.indicators","title":"Indicators","subtabs":[{"name":"Indicators","rows":[{"k":"check","path":"visual.indicators.distance.enabled","label":"Distance","sw":[{"path":"visual.indicators.distance.color","label":"Distance color"}]},{"k":"check","path":"visual.indicators.equippedItem.enabled","label":"Equipped Item","sw":[{"path":"visual.indicators.equippedItem.color","label":"Equipped item color"}]},{"k":"check","path":"visual.indicators.skeleton.enabled","label":"Skeleton","sw":[{"path":"visual.indicators.skeleton.color","label":"Skeleton color"}]},{"k":"check","path":"visual.indicators.headDot.enabled","label":"Head Dot","sw":[{"path":"visual.indicators.headDot.color","label":"Head dot color"}]},{"k":"check","path":"visual.indicators.headDotGlow","label":"Head Dot Glow","sw":[]},{"k":"check","path":"visual.indicators.profilePicture","label":"Profile Picture","sw":[]}]},{"name":"OOF Arrow","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Radar","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."}]},{"path":"visual.health","title":"Health","rows":[{"k":"check","path":"visual.health.healthBar.enabled","label":"Health Bar","sw":[{"path":"visual.health.healthBar.color","label":"Health bar color"}]},{"k":"check","path":"visual.health.healthBased","label":"Health Based","sw":[]},{"k":"check","path":"visual.health.healthText","label":"Health Text","sw":[]},{"k":"enum","path":"visual.health.textPos","label":"Text Pos","options":["Above Name"]}]},{"path":"visual.chams","title":"Chams","rows":[{"k":"enum","path":"visual.chams.mode","label":"Mode","options":["Default"]},{"k":"check","path":"visual.chams.enabled","label":"Enabled","sw":[{"path":"visual.chams.fillColor","label":"Fill color","op":"visual.chams.fillOpacity"},{"path":"visual.chams.outlineColor","label":"Outline color"}]},{"k":"check","path":"visual.chams.filled","label":"Filled","sw":[]},{"k":"enum","path":"visual.chams.renderingType","label":"Rendering Type","options":["Static"]}]},{"path":"visual.tracer","title":"Tracer","rows":[{"k":"check","path":"visual.tracer.enabled","label":"Enabled","sw":[{"path":"visual.tracer.color","label":"Tracer color"}]},{"k":"enum","path":"visual.tracer.origin","label":"Origin","options":["Top"]}]}]]},{"id":"utilities","label":"Safety","columns":[[{"path":"utilities.panicGround","title":"Panic Key","hint":"Press the key to unload the script.","rows":[{"k":"check","path":"utilities.panicGround.enabled","label":"On","sw":[]},{"k":"key","path":"utilities.panicGround.key","label":"Key"}]},{"path":"utilities.streamproof","title":"Streamproof","hint":"Hides the menu and the overlay from screen capture. Needs the executor call set in STREAMPROOF.apply at the top of the script; until it is set, turning this on only prints candidate functions to the console.","rows":[{"k":"check","path":"utilities.streamproof.enabled","label":"Enabled","sw":[]}]}]]}]}]==]
 
 local LIB_SOURCE = [==[
 local uis = game:GetService("UserInputService")
@@ -3363,6 +3460,11 @@ function library:window(properties)
 		tab_count = math.max(1, math.floor(tonumber(properties.tab_count or properties.tabs) or 3)),
 	}
 	local watermark_text = tostring(properties.watermark or properties.Watermark or cfg.name)
+	local watermark_user = (Players.LocalPlayer and Players.LocalPlayer.Name) or "unknown"
+	local watermark_fps = 60
+	local function watermark_line(fps_text)
+		return watermark_text .. " | " .. fps_text .. " fps | " .. watermark_user
+	end
 	local __holder = library:create("Frame", {
 		Parent = library.gui,
 		Name = "",
@@ -3380,7 +3482,7 @@ function library:window(properties)
 		Active = true,
 		Draggable = true,
 		BorderColor3 = Color3.fromRGB(0, 0, 0),
-		Size = UDim2.new(0, (#watermark_text * 7) + 58, 0, 40), -- first estimate; fitted to the real text width below
+		Size = UDim2.new(0, (#watermark_line("999") * 7) + 58, 0, 40), -- first estimate; fitted to the real text width below
 		BackgroundColor3 = Color3.fromRGB(40, 40, 40),
 	})
 
@@ -3448,9 +3550,9 @@ function library:window(properties)
 		Parent = tabs,
 		Name = "",
 		FontFace = library.font,
-		TextColor3 = Color3.fromRGB(170, 170, 170),
+		TextColor3 = Color3.fromRGB(255, 255, 255),
 		BorderColor3 = Color3.fromRGB(0, 0, 0),
-		Text = watermark_text,
+		Text = "",
 		TextStrokeTransparency = 0.5,
 		Size = UDim2.new(0, 0, 1, 0),
 		Position = UDim2.new(0, 8, 0, 0),
@@ -3497,16 +3599,61 @@ function library:window(properties)
 
 	library:apply_theme(glow, "accent", "ImageColor3")
 
-	-- The watermark is static text. Once the label has been measured, the box is resized to fit it exactly
-	-- (label offset 8 + right padding 21 + the frame nesting 24 + 4 spare).
+	-- FPS: frames counted over 0.5 s windows. The connection ends itself when the menu is destroyed.
+	local fps_connection
+	do
+		local frames, elapsed = 0, 0
+		fps_connection = RunService.Heartbeat:Connect(function(dt)
+			if not __holder.Parent then
+				fps_connection:Disconnect()
+				return
+			end
+			frames = frames + 1
+			elapsed = elapsed + dt
+			if elapsed >= 0.5 then
+				watermark_fps = math.min(999, math.floor(frames / elapsed + 0.5))
+				frames, elapsed = 0, 0
+			end
+		end)
+	end
+
+	-- Watermark: the box is sized once to the longest line (fps shown with 3 digits) so it never resizes while typing.
+	-- Then the line is typed, held fully visible for 4 s (fps keeps updating), erased, and typed again.
 	task.spawn(function()
+		name.Text = watermark_line("999")
 		for _ = 1, 40 do
 			local bounds = name.TextBounds.X
 			if bounds > 0 then
 				inline1.Size = UDim2.new(0, math.ceil(bounds) + 57, 0, 40)
-				return
+				break
 			end
 			task.wait(0.05)
+		end
+		name.Text = ""
+
+		local length, typing, holdUntil = 0, true, 0
+		while __holder.Parent do
+			local pause = 0.06
+			if __holder.Visible then
+				local line = watermark_line(tostring(watermark_fps))
+				if typing then
+					length = math.min(length + 1, #line)
+					if length >= #line then
+						typing = false
+						holdUntil = os.clock() + 4
+					end
+				elseif os.clock() < holdUntil then
+					length = #line
+					pause = 0.25
+				else
+					length = length - 1
+					if length <= 0 then
+						length, typing, pause = 0, true, 0.4
+					end
+				end
+				name.Text = string.sub(line, 1, length)
+			end
+			task.wait(pause)
 		end
 	end)
 	--
@@ -3606,18 +3753,39 @@ function library:window(properties)
 		Parent = inline1,
 		Name = "",
 		FontFace = library.font,
-		TextColor3 = Color3.fromRGB(170, 170, 170),
+		TextColor3 = Color3.fromRGB(255, 255, 255),
 		BorderColor3 = Color3.fromRGB(0, 0, 0),
 		Text = cfg.name,
 		TextStrokeTransparency = 0.5,
 		BorderSizePixel = 0,
 		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 0, 0, -1),
-		Size = UDim2.new(1, 0, 0, 1),
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, -1),
+		Size = UDim2.new(0, 0, 0, 1),
+		AutomaticSize = Enum.AutomaticSize.X,
 		ZIndex = 2,
 		TextSize = 12,
 		BackgroundColor3 = Color3.fromRGB(255, 255, 255),
 	})
+
+	-- Slow RGB wave: a stretch of the hue wheel laid across the title, scrolling one full cycle every 20 s.
+	local TITLE_WAVE = library:create("UIGradient", {
+		Parent = name,
+		Name = "",
+	})
+	task.spawn(function()
+		local STOPS = 10
+		while name.Parent do
+			local shift = os.clock() * 0.05
+			local keys = {}
+			for i = 0, STOPS - 1 do
+				local at = i / (STOPS - 1)
+				keys[#keys + 1] = ColorSequenceKeypoint.new(at, Color3.fromHSV((shift + at * 0.6) % 1, 0.75, 1))
+			end
+			TITLE_WAVE.Color = ColorSequence.new(keys)
+			task.wait()
+		end
+	end)
 
 	local glow = library:create("ImageLabel", {
 		Parent = inline1,
@@ -3660,16 +3828,19 @@ function library:window(properties)
 	})
 
 	task.spawn(function()
-		while true do
+		while __holder.Parent do
 			if flags["color_picker_anim_speed"] then
 				library.sin = math.abs(math.sin(tick() * flags["color_picker_anim_speed"]))
-
-				TEXT_ANIMATION_GRADIENT.Color = ColorSequence.new({
-					ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
-					ColorSequenceKeypoint.new(math.abs(math.sin(tick())), themes.preset.accent),
-					ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 255, 255)),
-				})
 			end
+			-- a blue band that slides back and forth over white text
+			local at = 0.05 + 0.9 * (0.5 + 0.5 * math.sin(tick()))
+			TEXT_ANIMATION_GRADIENT.Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
+				ColorSequenceKeypoint.new(math.max(0.01, at - 0.2), Color3.fromRGB(255, 255, 255)),
+				ColorSequenceKeypoint.new(at, themes.preset.accent),
+				ColorSequenceKeypoint.new(math.min(0.99, at + 0.2), Color3.fromRGB(255, 255, 255)),
+				ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 255, 255)),
+			})
 			task.wait()
 		end
 	end)
@@ -8950,7 +9121,7 @@ return function(env)
 
 	-- ------------------------------------------------------------ window
 	window = library:window({
-		name = "panel",
+		name = ";( | by joju",
 		watermark = "made by joju | discord.gg/SrKfV3BNQS",
 		tab_count = #TAB_ORDER,
 	})
