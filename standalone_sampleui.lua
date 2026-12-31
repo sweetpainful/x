@@ -2933,7 +2933,7 @@ local function computeGated(cfg)
 	end
 	local sa = cfg.rage and cfg.rage.silentAim
 	if sa and sa.enabled then
-		add("Silent Aim: hooks Workspace:Raycast (needs hookmetamethod, getnamecallmethod, checkcaller) and redirects long rays that start near your camera. It only works if this game fires its shots with Workspace:Raycast and the server accepts the result; neither is verified. The console prints a line the first time a ray is redirected")
+		add("Silent Aim: hooks Workspace:Raycast (through hookmetamethod, or getrawmetatable + setreadonly, or hookfunction, whichever the executor has) and redirects long rays that start near your camera. It only works if this game fires its shots with Workspace:Raycast and the server accepts the result; neither is verified. The console prints a line the first time a ray is redirected")
 	end
 	if c.aimbot.enabled and c.aimbot.teamCheck then
 		add("Aimbot Team Check: compares Player.Team; in a game without teams nobody counts as a teammate")
@@ -3113,7 +3113,8 @@ end
 -- the console prints a line the first time a ray is redirected; no line after you shoot means the game does not use this path.
 -- SILENT_MIN_RAY and SILENT_MAX_ORIGIN are my starting values to tell shots from other raycasts, uncalibrated.
 -- The hook is installed once per executor session and stays in place after unload as a pass-through (genv.__PANEL_SILENT.handler = nil).
-do
+-- Its own function (not a do-block): the main chunk is at the 200-locals limit, a function has its own.
+;(function()
 	local SILENT_MIN_RAY = 30
 	local SILENT_MAX_ORIGIN = 30
 	local silentParams = RaycastParams.new()
@@ -3154,6 +3155,9 @@ do
 		end
 		local s = silentConfig()
 		local ent = state.silentTarget
+		if params == rayParams then
+			return nil -- this script's own rays (visibility, Click TP, Float) all use rayParams
+		end
 		if not s or not ent or not validEntity(ent) or not Camera then
 			return nil
 		end
@@ -3178,39 +3182,105 @@ do
 		return origin, to.Unit * math.max(direction.Magnitude, dist + 5), newParams
 	end
 
-	local canHook = isFn(hookmetamethod) and isFn(getnamecallmethod) and isFn(checkcaller)
+	-- Which executor functions exist is read from the script's own environment, then the first usable hook path is taken:
+	--   1. hookmetamethod on game.__namecall (needs getnamecallmethod)
+	--   2. getrawmetatable(game) + setreadonly, replacing __namecall by hand (needs getnamecallmethod)
+	--   3. hookfunction on Workspace.Raycast
+	-- checkcaller is used when present; without it the script's own rays are skipped by their shared rayParams object.
+	local envT = (pcall(getfenv) and getfenv()) or genv
+	local have = {}
+	local haveText = {}
+	for _, name in ipairs({ "hookmetamethod", "getnamecallmethod", "setnamecallmethod", "checkcaller", "hookfunction", "getrawmetatable", "setreadonly", "newcclosure" }) do
+		have[name] = isFn(envT[name])
+		haveText[#haveText + 1] = name .. "=" .. tostring(have[name])
+	end
+	caps.silentHave = table.concat(haveText, ", ")
+
 	local bridge = genv.__PANEL_SILENT
-	if canHook and not bridge then
-		local fresh = { handler = nil, hooked = false }
-		local okHook, errHook = pcall(function()
-			local old
-			local wrap = isFn(newcclosure) and newcclosure or function(f)
-				return f
+	if not bridge then
+		local fresh = { handler = nil, hooked = false, how = nil }
+		local wrap = have.newcclosure and newcclosure or function(f)
+			return f
+		end
+
+		-- Returns the replacement origin, direction and params, or nil to leave the call alone.
+		local function rewrite(origin, direction, params)
+			local handler = fresh.handler
+			if not handler or typeof(origin) ~= "Vector3" or typeof(direction) ~= "Vector3" then
+				return nil
 			end
-			old = hookmetamethod(game, "__namecall", wrap(function(self, ...)
+			if have.checkcaller and checkcaller() then
+				return nil
+			end
+			local okRedirect, o, d, p = pcall(handler, origin, direction, params)
+			if okRedirect and o then
+				return o, d, p
+			end
+			return nil
+		end
+
+		local function viaNamecall(install)
+			local old
+			old = install(wrap(function(self, ...)
 				local method = getnamecallmethod()
-				local handler = fresh.handler
-				if handler and method == "Raycast" and self == Workspace and not checkcaller() then
-					local origin, direction, params = ...
-					if typeof(origin) == "Vector3" and typeof(direction) == "Vector3" then
-						local okRedirect, o, d, p = pcall(handler, origin, direction, params)
-						if isFn(setnamecallmethod) then
-							setnamecallmethod(method)
-						end
-						if okRedirect and o then
-							return old(self, o, d, p)
-						end
+				if method == "Raycast" and fresh.handler and self == Workspace then
+					local o, d, p = rewrite(...)
+					if have.setnamecallmethod then
+						setnamecallmethod(method)
+					end
+					if o then
+						return old(self, o, d, p)
 					end
 				end
 				return old(self, ...)
 			end))
-		end)
+			return old
+		end
+
+		local okHook, errHook = false, "no usable hook function"
+		if have.hookmetamethod and have.getnamecallmethod then
+			okHook, errHook = pcall(function()
+				viaNamecall(function(f)
+					return hookmetamethod(game, "__namecall", f)
+				end)
+			end)
+			fresh.how = "hookmetamethod(__namecall)"
+		end
+		if not okHook and have.getrawmetatable and have.setreadonly and have.getnamecallmethod then
+			okHook, errHook = pcall(function()
+				local mt = getrawmetatable(game)
+				viaNamecall(function(f)
+					local orig = mt.__namecall
+					setreadonly(mt, false)
+					mt.__namecall = f
+					setreadonly(mt, true)
+					return orig
+				end)
+			end)
+			fresh.how = "getrawmetatable(__namecall)"
+		end
+		if not okHook and have.hookfunction then
+			okHook, errHook = pcall(function()
+				local old
+				old = hookfunction(Workspace.Raycast, wrap(function(self, ...)
+					if self == Workspace and fresh.handler then
+						local o, d, p = rewrite(...)
+						if o then
+							return old(self, o, d, p)
+						end
+					end
+					return old(self, ...)
+				end))
+			end)
+			fresh.how = "hookfunction(Workspace.Raycast)"
+		end
 		if okHook then
 			fresh.hooked = true
 			genv.__PANEL_SILENT = fresh
 			bridge = fresh
+			print("[panel] Silent Aim hook installed via " .. fresh.how)
 		else
-			warn("[panel] Silent Aim: the __namecall hook could not be installed: " .. tostring(errHook))
+			warn("[panel] Silent Aim: no hook could be installed (" .. tostring(errHook) .. "). Executor functions seen: " .. caps.silentHave)
 		end
 	end
 	if bridge then
@@ -3232,14 +3302,14 @@ do
 			return
 		end
 		if not caps.silentHook then
-			warnOnce("silentHook", "Silent Aim is on but this executor has no hookmetamethod / getnamecallmethod / checkcaller, or the hook failed; nothing is redirected")
+			warnOnce("silentHook", "Silent Aim is on but no hook could be installed, so nothing is redirected. Executor functions seen: " .. tostring(caps.silentHave))
 			return
 		end
 		guard("silentAim", function()
 			state.silentTarget = pickSilent(s)
 		end)
 	end)
-end
+end)()
 
 local function resetTransient()
 	state.manualLock = nil
@@ -3422,7 +3492,7 @@ if STANDALONE then
 -- The menu is generated from the UI spec (same tabs, panels and controls as before). It edits state.cfg in place; the features read
 -- state.cfg every frame, so changes are live. Everything outside the library is plain Lua 5.1 syntax; the library itself is Luau.
 
-local SPEC_JSON = [==[{"tabs":[{"id":"combat","label":"Combat","columns":[[{"path":"combat.aimbot","title":"Aimbot","subtabs":[{"name":"Aimbot","rows":[{"k":"check","path":"combat.aimbot.enabled","label":"On","sw":[]},{"k":"enum","path":"combat.aimbot.method","label":"Method","options":["Camera","Mouse"]},{"k":"enum","path":"combat.aimbot.hitLocation.part","label":"Aim at","options":["Head","Body","Left Leg","Right Leg","Left Arm","Right Arm","Closest Part"],"help":"Closest Part picks, every time, the body part nearest to your cursor (head, torso, arms or legs)."},{"k":"check","path":"combat.aimbot.teamCheck","label":"Team Check","sw":[],"help":"Skips your teammates (Player.Team) when the aimbot picks a target. In a game without teams nobody counts as a teammate."},{"k":"check","path":"combat.aimbot.stickyAim","label":"Sticky Aim","sw":[],"help":"Keeps the target you locked while the key is held, even if someone else gets closer to the cursor or enters the FOV."},{"k":"check","path":"combat.aimbot.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.aimbot.activation.settings","label":"Key"}],"hint":"Pulls your aim toward the target. Use a key off means always on."},{"name":"Prediction","rows":[{"k":"check","path":"combat.aimbot.prediction.enabled","label":"Enabled","sw":[],"help":"Aims ahead of a moving target: the target velocity divided by X (horizontal) and Y (vertical) is added to the aim point. A bigger number predicts less."},{"k":"slider","path":"combat.aimbot.prediction.settings.x","label":"X (Division)","min":1,"max":20,"step":0.01},{"k":"slider","path":"combat.aimbot.prediction.settings.y","label":"Y (Division)","min":1,"max":20,"step":0.01}]},{"name":"Smoothness","rows":[{"k":"check","path":"combat.aimbot.smoothness.enabled","label":"Enabled","sw":[]},{"k":"slider","path":"combat.aimbot.smoothness.x","label":"Smoothness X","min":1,"max":20,"step":0.1},{"k":"slider","path":"combat.aimbot.smoothness.y","label":"Smoothness Y","min":1,"max":20,"step":0.1}]},{"name":"FOV","rows":[{"k":"check","path":"combat.aimbot.fov.enabled","label":"Enabled","sw":[{"path":"combat.aimbot.fov.color","label":"Color"},{"path":"combat.aimbot.fov.fillColor","label":"Fill color","op":"combat.aimbot.fov.fillOpacity"}]},{"k":"check","path":"combat.aimbot.fov.glow","label":"Glow","sw":[]},{"k":"check","path":"combat.aimbot.fov.filled","label":"Filled","sw":[]},{"k":"slider","path":"combat.aimbot.fov.size.x","label":"Size","min":1,"max":1000,"step":1},{"k":"enum","path":"combat.aimbot.fov.style","label":"Style","options":["Smooth"]}]}]},{"path":"combat.triggerBot","title":"Trigger Bot","hint":"Clicks for you while an enemy is under the cursor. Hitbox Mul 1.00 is the real hitbox; higher makes enemies easier to hit.","rows":[{"k":"check","path":"combat.triggerBot.enabled","label":"Enabled","sw":[]},{"k":"check","path":"combat.triggerBot.visibleCheck","label":"Visible Check","sw":[]},{"k":"check","path":"combat.triggerBot.teamCheck","label":"Team Check","sw":[]},{"k":"slider","path":"combat.triggerBot.hitboxMul","label":"Hitbox Mul","min":1,"max":5,"step":0.01},{"k":"slider","path":"combat.triggerBot.delayMs","label":"Delay (ms)","min":0,"max":500,"step":1},{"k":"slider","path":"combat.triggerBot.releaseMs","label":"Release (ms)","min":0,"max":500,"step":1},{"k":"slider","path":"combat.triggerBot.clickCooldown","label":"Seconds between clicks","min":0,"max":1,"step":0.01},{"k":"check","path":"combat.triggerBot.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.triggerBot.activation.settings","label":"Key"}]},{"path":"combat.hitboxExpander","title":"Hitbox Expander","hint":"Makes enemy hitboxes bigger.","rows":[{"k":"check","path":"combat.hitboxExpander.enabled","label":"On","sw":[]},{"k":"check","path":"combat.hitboxExpander.targetOnly","label":"Only my target","sw":[]},{"k":"enum","path":"combat.hitboxExpander.type","label":"Mode","options":["Multiply","Set"]},{"k":"slider","path":"combat.hitboxExpander.size.x","label":"Size X","min":1,"max":50,"step":0.5},{"k":"slider","path":"combat.hitboxExpander.size.y","label":"Size Y","min":1,"max":50,"step":0.5},{"k":"slider","path":"combat.hitboxExpander.size.z","label":"Size Z","min":1,"max":50,"step":0.5},{"k":"check","path":"combat.hitboxExpander.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.hitboxExpander.activation.settings","label":"Key"}]}]]},{"id":"character","label":"Movement","columns":[[{"path":"character.movement","title":"Movement","hint":"Speed Amount and Fly Amount multiply your walk speed: 1 is normal, 2 is double. Height is studs above the floor. Right-click a key to pick Hold / Toggle / Always / Click.","rows":[{"k":"check","path":"character.movement.noClip.enabled","label":"No-Clip","sw":[],"bind":"character.movement.noClip.activation"},{"k":"check","path":"character.movement.infJump.enabled","label":"Inf Jump","sw":[],"help":"Lets you jump again while you are in the air."},{"k":"check","path":"character.movement.clickTp.enabled","label":"Click TP","sw":[],"bind":"character.movement.clickTp.activation"},{"k":"check","path":"character.movement.speed.enabled","label":"Speed","sw":[],"bind":"character.movement.speed.activation"},{"k":"enum","path":"character.movement.speed.method","label":"Speed Method","options":["Velocity"]},{"k":"slider","path":"character.movement.speed.amount","label":"Speed Amount","min":1,"max":10,"step":0.1},{"k":"check","path":"character.movement.flight.enabled","label":"Flight","sw":[],"bind":"character.movement.flight.activation"},{"k":"enum","path":"character.movement.flight.method","label":"Fly Method","options":["Velocity"]},{"k":"slider","path":"character.movement.flight.amount","label":"Fly Amount","min":1,"max":10,"step":0.1},{"k":"check","path":"character.movement.jump.enabled","label":"Jump","sw":[],"tone":"warn"},{"k":"slider","path":"character.movement.jump.power","label":"Jump Power","min":0,"max":500,"step":1},{"k":"check","path":"character.movement.float.enabled","label":"Float","sw":[],"tone":"warn"},{"k":"slider","path":"character.movement.float.height","label":"Height","min":1,"max":20,"step":0.5}]}]]},{"id":"rage","label":"Rage","columns":[[{"path":"rage.silentAim","title":"Silent Aim","hint":"Redirects the game's shot raycast to the target without moving your camera. Wallbang makes the shot hit through walls. Needs hookmetamethod; whether the game accepts it is not verified.","rows":[{"k":"check","path":"rage.silentAim.enabled","label":"Enabled","sw":[]},{"k":"check","path":"rage.silentAim.wallbang","label":"Wallbang","sw":[],"help":"The redirected ray only collides with the target, so walls in between do not stop it."},{"k":"check","path":"rage.silentAim.teamCheck","label":"Team Check","sw":[]},{"k":"enum","path":"rage.silentAim.hitLocation.part","label":"Aim at","options":["Head","Body","Closest Part"]},{"k":"check","path":"rage.silentAim.fov.enabled","label":"FOV","sw":[{"path":"rage.silentAim.fov.color","label":"Color"}]},{"k":"slider","path":"rage.silentAim.fov.size.x","label":"FOV Size","min":1,"max":1000,"step":1}]}]]},{"id":"visual","label":"Visuals","columns":[[{"path":"visual.esp","title":"ESP","subtabs":[{"name":"ESP","rows":[{"k":"check","path":"visual.esp.enabled","label":"Enabled","sw":[]},{"k":"check","path":"visual.esp.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"visual.esp.activation.settings","label":"Key"},{"k":"check","path":"visual.esp.teamCheck","label":"Team Check","sw":[],"help":"Hides the ESP of your teammates (Player.Team): boxes, names, health, indicators, chams and player boxes. In a game without teams nobody counts as a teammate."},{"k":"check","path":"visual.esp.visibleCheck.enabled","label":"Visible Check","sw":[{"path":"visual.esp.visibleCheck.visibleColor","label":"Visible color"},{"path":"visual.esp.visibleCheck.hiddenColor","label":"Hidden color"}]},{"k":"check","path":"visual.esp.teamBasedColor","label":"Team Based Color","sw":[]},{"k":"check","path":"visual.esp.textGradient","label":"Text Gradient","sw":[]},{"k":"check","path":"visual.esp.textBackground","label":"Text Background","sw":[]},{"k":"check","path":"visual.esp.outline","label":"Outline","sw":[]},{"k":"check","path":"visual.esp.glow","label":"Glow","sw":[]},{"k":"check","path":"visual.esp.selfEsp","label":"Self ESP","sw":[]},{"k":"enum","path":"visual.esp.sizingType","label":"Sizing Type","options":["Bounding"]},{"k":"slider","path":"visual.esp.renderDistance","label":"Render Distance","min":0,"max":10000,"step":50},{"k":"check","path":"visual.esp.urbanReload.players.enabled","label":"Show players","sw":[]},{"k":"slider","path":"visual.esp.urbanReload.players.maxDistance","label":"Player max distance","min":50,"max":5000,"step":50}],"hint":"Draws boxes and names on players and NPCs."},{"name":"Crosshair","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Misc","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Flags","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."}]},{"path":"visual.box","title":"Box","rows":[{"k":"check","path":"visual.box.enabled","label":"Enabled","sw":[{"path":"visual.box.color","label":"Box color"},{"path":"visual.box.fillColor","label":"Fill color","op":"visual.box.fillOpacity"}]},{"k":"check","path":"visual.box.fill","label":"Fill Box","sw":[]},{"k":"enum","path":"visual.box.type","label":"Box Type","options":["2D"]}]},{"path":"visual.name","title":"Name","rows":[{"k":"check","path":"visual.name.enabled","label":"Enabled","sw":[{"path":"visual.name.color","label":"Name color"}]},{"k":"enum","path":"visual.name.type","label":"Type","options":["Name"]}]},{"path":"visual.fovCircle","title":"FOV Circle","hint":"Line thickness of every FOV circle. Each circle is turned on in the FOV tab of its feature.","rows":[{"k":"slider","path":"visual.fovCircle.thickness","label":"Line thickness","min":1,"max":10,"step":1}]},{"path":"visual.targetHighlight","title":"Target Highlight","hint":"Marks the target you are aiming at.","rows":[{"k":"check","path":"visual.targetHighlight.enabled","label":"On","sw":[{"path":"visual.targetHighlight.color","label":"Color","op":"visual.targetHighlight.opacity"}]},{"k":"check","path":"visual.targetHighlight.box","label":"Box","sw":[]},{"k":"check","path":"visual.targetHighlight.name","label":"Name","sw":[]}]}],[{"path":"visual.indicators","title":"Indicators","subtabs":[{"name":"Indicators","rows":[{"k":"check","path":"visual.indicators.distance.enabled","label":"Distance","sw":[{"path":"visual.indicators.distance.color","label":"Distance color"}]},{"k":"check","path":"visual.indicators.equippedItem.enabled","label":"Equipped Item","sw":[{"path":"visual.indicators.equippedItem.color","label":"Equipped item color"}]},{"k":"check","path":"visual.indicators.skeleton.enabled","label":"Skeleton","sw":[{"path":"visual.indicators.skeleton.color","label":"Skeleton color"}]},{"k":"check","path":"visual.indicators.headDot.enabled","label":"Head Dot","sw":[{"path":"visual.indicators.headDot.color","label":"Head dot color"}]},{"k":"check","path":"visual.indicators.headDotGlow","label":"Head Dot Glow","sw":[]},{"k":"check","path":"visual.indicators.profilePicture","label":"Profile Picture","sw":[]}]},{"name":"OOF Arrow","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Radar","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."}]},{"path":"visual.health","title":"Health","rows":[{"k":"check","path":"visual.health.healthBar.enabled","label":"Health Bar","sw":[{"path":"visual.health.healthBar.color","label":"Health bar color"}]},{"k":"check","path":"visual.health.healthBased","label":"Health Based","sw":[]},{"k":"check","path":"visual.health.healthText","label":"Health Text","sw":[]},{"k":"enum","path":"visual.health.textPos","label":"Text Pos","options":["Above Name"]}]},{"path":"visual.chams","title":"Chams","rows":[{"k":"enum","path":"visual.chams.mode","label":"Mode","options":["Default"]},{"k":"check","path":"visual.chams.enabled","label":"Enabled","sw":[{"path":"visual.chams.fillColor","label":"Fill color","op":"visual.chams.fillOpacity"},{"path":"visual.chams.outlineColor","label":"Outline color"}]},{"k":"check","path":"visual.chams.filled","label":"Filled","sw":[]},{"k":"enum","path":"visual.chams.renderingType","label":"Rendering Type","options":["Static"]}]},{"path":"visual.tracer","title":"Tracer","rows":[{"k":"check","path":"visual.tracer.enabled","label":"Enabled","sw":[{"path":"visual.tracer.color","label":"Tracer color"}]},{"k":"enum","path":"visual.tracer.origin","label":"Origin","options":["Top"]}]}]]},{"id":"utilities","label":"Safety","columns":[[{"path":"utilities.panicGround","title":"Panic Key","hint":"Press the key to unload the script.","rows":[{"k":"check","path":"utilities.panicGround.enabled","label":"On","sw":[]},{"k":"key","path":"utilities.panicGround.key","label":"Key"}]},{"path":"utilities.streamproof","title":"Streamproof","hint":"Hides the menu and the overlay from screen capture. Needs the executor call set in STREAMPROOF.apply at the top of the script; until it is set, turning this on only prints candidate functions to the console.","rows":[{"k":"check","path":"utilities.streamproof.enabled","label":"Enabled","sw":[]}]}]]}]}]==]
+local SPEC_JSON = [==[{"tabs":[{"id":"combat","label":"Combat","columns":[[{"path":"combat.aimbot","title":"Aimbot","subtabs":[{"name":"Aimbot","rows":[{"k":"check","path":"combat.aimbot.enabled","label":"On","sw":[]},{"k":"enum","path":"combat.aimbot.method","label":"Method","options":["Camera","Mouse"]},{"k":"enum","path":"combat.aimbot.hitLocation.part","label":"Aim at","options":["Head","Body","Left Leg","Right Leg","Left Arm","Right Arm","Closest Part"],"help":"Closest Part picks, every time, the body part nearest to your cursor (head, torso, arms or legs)."},{"k":"check","path":"combat.aimbot.teamCheck","label":"Team Check","sw":[],"help":"Skips your teammates (Player.Team) when the aimbot picks a target. In a game without teams nobody counts as a teammate."},{"k":"check","path":"combat.aimbot.stickyAim","label":"Sticky Aim","sw":[],"help":"Keeps the target you locked while the key is held, even if someone else gets closer to the cursor or enters the FOV."},{"k":"check","path":"combat.aimbot.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.aimbot.activation.settings","label":"Key"}],"hint":"Pulls your aim toward the target. Use a key off means always on."},{"name":"Prediction","rows":[{"k":"check","path":"combat.aimbot.prediction.enabled","label":"Enabled","sw":[],"help":"Aims ahead of a moving target: the target velocity divided by X (horizontal) and Y (vertical) is added to the aim point. A bigger number predicts less."},{"k":"slider","path":"combat.aimbot.prediction.settings.x","label":"X (Division)","min":1,"max":20,"step":0.01},{"k":"slider","path":"combat.aimbot.prediction.settings.y","label":"Y (Division)","min":1,"max":20,"step":0.01}]},{"name":"Smoothness","rows":[{"k":"check","path":"combat.aimbot.smoothness.enabled","label":"Enabled","sw":[]},{"k":"slider","path":"combat.aimbot.smoothness.x","label":"Smoothness X","min":1,"max":20,"step":0.1},{"k":"slider","path":"combat.aimbot.smoothness.y","label":"Smoothness Y","min":1,"max":20,"step":0.1}]},{"name":"FOV","rows":[{"k":"check","path":"combat.aimbot.fov.enabled","label":"Enabled","sw":[{"path":"combat.aimbot.fov.color","label":"Color"},{"path":"combat.aimbot.fov.fillColor","label":"Fill color","op":"combat.aimbot.fov.fillOpacity"}]},{"k":"check","path":"combat.aimbot.fov.glow","label":"Glow","sw":[]},{"k":"check","path":"combat.aimbot.fov.filled","label":"Filled","sw":[]},{"k":"slider","path":"combat.aimbot.fov.size.x","label":"Size","min":1,"max":1000,"step":1},{"k":"enum","path":"combat.aimbot.fov.style","label":"Style","options":["Smooth"]}]}]},{"path":"combat.triggerBot","title":"Trigger Bot","hint":"Clicks for you while an enemy is under the cursor. Hitbox Mul 1.00 is the real hitbox; higher makes enemies easier to hit.","rows":[{"k":"check","path":"combat.triggerBot.enabled","label":"Enabled","sw":[]},{"k":"check","path":"combat.triggerBot.visibleCheck","label":"Visible Check","sw":[]},{"k":"check","path":"combat.triggerBot.teamCheck","label":"Team Check","sw":[]},{"k":"slider","path":"combat.triggerBot.hitboxMul","label":"Hitbox Mul","min":1,"max":5,"step":0.01},{"k":"slider","path":"combat.triggerBot.delayMs","label":"Delay (ms)","min":0,"max":500,"step":1},{"k":"slider","path":"combat.triggerBot.releaseMs","label":"Release (ms)","min":0,"max":500,"step":1},{"k":"slider","path":"combat.triggerBot.clickCooldown","label":"Seconds between clicks","min":0,"max":1,"step":0.01},{"k":"check","path":"combat.triggerBot.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.triggerBot.activation.settings","label":"Key"}]},{"path":"combat.hitboxExpander","title":"Hitbox Expander","hint":"Makes enemy hitboxes bigger.","rows":[{"k":"check","path":"combat.hitboxExpander.enabled","label":"On","sw":[]},{"k":"check","path":"combat.hitboxExpander.targetOnly","label":"Only my target","sw":[]},{"k":"enum","path":"combat.hitboxExpander.type","label":"Mode","options":["Multiply","Set"]},{"k":"slider","path":"combat.hitboxExpander.size.x","label":"Size X","min":1,"max":50,"step":0.5},{"k":"slider","path":"combat.hitboxExpander.size.y","label":"Size Y","min":1,"max":50,"step":0.5},{"k":"slider","path":"combat.hitboxExpander.size.z","label":"Size Z","min":1,"max":50,"step":0.5},{"k":"check","path":"combat.hitboxExpander.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"combat.hitboxExpander.activation.settings","label":"Key"}]}]]},{"id":"character","label":"Movement","columns":[[{"path":"character.movement","title":"Movement","hint":"Speed Amount and Fly Amount multiply your walk speed: 1 is normal, 2 is double. Height is studs above the floor. Right-click a key to pick Hold / Toggle / Always / Click.","rows":[{"k":"check","path":"character.movement.noClip.enabled","label":"No-Clip","sw":[],"bind":"character.movement.noClip.activation"},{"k":"check","path":"character.movement.infJump.enabled","label":"Inf Jump","sw":[],"help":"Lets you jump again while you are in the air."},{"k":"check","path":"character.movement.clickTp.enabled","label":"Click TP","sw":[],"bind":"character.movement.clickTp.activation"},{"k":"check","path":"character.movement.speed.enabled","label":"Speed","sw":[],"bind":"character.movement.speed.activation"},{"k":"enum","path":"character.movement.speed.method","label":"Speed Method","options":["Velocity"]},{"k":"slider","path":"character.movement.speed.amount","label":"Speed Amount","min":1,"max":10,"step":0.1},{"k":"check","path":"character.movement.flight.enabled","label":"Flight","sw":[],"bind":"character.movement.flight.activation"},{"k":"enum","path":"character.movement.flight.method","label":"Fly Method","options":["Velocity"]},{"k":"slider","path":"character.movement.flight.amount","label":"Fly Amount","min":1,"max":10,"step":0.1},{"k":"check","path":"character.movement.jump.enabled","label":"Jump","sw":[],"tone":"warn"},{"k":"slider","path":"character.movement.jump.power","label":"Jump Power","min":0,"max":500,"step":1},{"k":"check","path":"character.movement.float.enabled","label":"Float","sw":[],"tone":"warn"},{"k":"slider","path":"character.movement.float.height","label":"Height","min":1,"max":20,"step":0.5}]}]]},{"id":"rage","label":"Rage","columns":[[{"path":"rage.silentAim","title":"Silent Aim","hint":"Redirects the game's shot raycast to the target without moving your camera. Wallbang makes the shot hit through walls. Needs a hook function from the executor (hookmetamethod, getrawmetatable or hookfunction); whether the game accepts it is not verified.","rows":[{"k":"check","path":"rage.silentAim.enabled","label":"Enabled","sw":[]},{"k":"check","path":"rage.silentAim.wallbang","label":"Wallbang","sw":[],"help":"The redirected ray only collides with the target, so walls in between do not stop it."},{"k":"check","path":"rage.silentAim.teamCheck","label":"Team Check","sw":[]},{"k":"enum","path":"rage.silentAim.hitLocation.part","label":"Aim at","options":["Head","Body","Closest Part"]},{"k":"check","path":"rage.silentAim.fov.enabled","label":"FOV","sw":[{"path":"rage.silentAim.fov.color","label":"Color"}]},{"k":"slider","path":"rage.silentAim.fov.size.x","label":"FOV Size","min":1,"max":1000,"step":1}]}]]},{"id":"visual","label":"Visuals","columns":[[{"path":"visual.esp","title":"ESP","subtabs":[{"name":"ESP","rows":[{"k":"check","path":"visual.esp.enabled","label":"Enabled","sw":[]},{"k":"check","path":"visual.esp.activation.enabled","label":"Use a key","sw":[]},{"k":"bind","path":"visual.esp.activation.settings","label":"Key"},{"k":"check","path":"visual.esp.teamCheck","label":"Team Check","sw":[],"help":"Hides the ESP of your teammates (Player.Team): boxes, names, health, indicators, chams and player boxes. In a game without teams nobody counts as a teammate."},{"k":"check","path":"visual.esp.visibleCheck.enabled","label":"Visible Check","sw":[{"path":"visual.esp.visibleCheck.visibleColor","label":"Visible color"},{"path":"visual.esp.visibleCheck.hiddenColor","label":"Hidden color"}]},{"k":"check","path":"visual.esp.teamBasedColor","label":"Team Based Color","sw":[]},{"k":"check","path":"visual.esp.textGradient","label":"Text Gradient","sw":[]},{"k":"check","path":"visual.esp.textBackground","label":"Text Background","sw":[]},{"k":"check","path":"visual.esp.outline","label":"Outline","sw":[]},{"k":"check","path":"visual.esp.glow","label":"Glow","sw":[]},{"k":"check","path":"visual.esp.selfEsp","label":"Self ESP","sw":[]},{"k":"enum","path":"visual.esp.sizingType","label":"Sizing Type","options":["Bounding"]},{"k":"slider","path":"visual.esp.renderDistance","label":"Render Distance","min":0,"max":10000,"step":50},{"k":"check","path":"visual.esp.urbanReload.players.enabled","label":"Show players","sw":[]},{"k":"slider","path":"visual.esp.urbanReload.players.maxDistance","label":"Player max distance","min":50,"max":5000,"step":50}],"hint":"Draws boxes and names on players and NPCs."},{"name":"Crosshair","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Misc","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Flags","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."}]},{"path":"visual.box","title":"Box","rows":[{"k":"check","path":"visual.box.enabled","label":"Enabled","sw":[{"path":"visual.box.color","label":"Box color"},{"path":"visual.box.fillColor","label":"Fill color","op":"visual.box.fillOpacity"}]},{"k":"check","path":"visual.box.fill","label":"Fill Box","sw":[]},{"k":"enum","path":"visual.box.type","label":"Box Type","options":["2D"]}]},{"path":"visual.name","title":"Name","rows":[{"k":"check","path":"visual.name.enabled","label":"Enabled","sw":[{"path":"visual.name.color","label":"Name color"}]},{"k":"enum","path":"visual.name.type","label":"Type","options":["Name"]}]},{"path":"visual.fovCircle","title":"FOV Circle","hint":"Line thickness of every FOV circle. Each circle is turned on in the FOV tab of its feature.","rows":[{"k":"slider","path":"visual.fovCircle.thickness","label":"Line thickness","min":1,"max":10,"step":1}]},{"path":"visual.targetHighlight","title":"Target Highlight","hint":"Marks the target you are aiming at.","rows":[{"k":"check","path":"visual.targetHighlight.enabled","label":"On","sw":[{"path":"visual.targetHighlight.color","label":"Color","op":"visual.targetHighlight.opacity"}]},{"k":"check","path":"visual.targetHighlight.box","label":"Box","sw":[]},{"k":"check","path":"visual.targetHighlight.name","label":"Name","sw":[]}]}],[{"path":"visual.indicators","title":"Indicators","subtabs":[{"name":"Indicators","rows":[{"k":"check","path":"visual.indicators.distance.enabled","label":"Distance","sw":[{"path":"visual.indicators.distance.color","label":"Distance color"}]},{"k":"check","path":"visual.indicators.equippedItem.enabled","label":"Equipped Item","sw":[{"path":"visual.indicators.equippedItem.color","label":"Equipped item color"}]},{"k":"check","path":"visual.indicators.skeleton.enabled","label":"Skeleton","sw":[{"path":"visual.indicators.skeleton.color","label":"Skeleton color"}]},{"k":"check","path":"visual.indicators.headDot.enabled","label":"Head Dot","sw":[{"path":"visual.indicators.headDot.color","label":"Head dot color"}]},{"k":"check","path":"visual.indicators.headDotGlow","label":"Head Dot Glow","sw":[]},{"k":"check","path":"visual.indicators.profilePicture","label":"Profile Picture","sw":[]}]},{"name":"OOF Arrow","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."},{"name":"Radar","rows":[],"hint":"Empty on purpose: this tab was not in the reference screenshots. Send a capture of it to fill it."}]},{"path":"visual.health","title":"Health","rows":[{"k":"check","path":"visual.health.healthBar.enabled","label":"Health Bar","sw":[{"path":"visual.health.healthBar.color","label":"Health bar color"}]},{"k":"check","path":"visual.health.healthBased","label":"Health Based","sw":[]},{"k":"check","path":"visual.health.healthText","label":"Health Text","sw":[]},{"k":"enum","path":"visual.health.textPos","label":"Text Pos","options":["Above Name"]}]},{"path":"visual.chams","title":"Chams","rows":[{"k":"enum","path":"visual.chams.mode","label":"Mode","options":["Default"]},{"k":"check","path":"visual.chams.enabled","label":"Enabled","sw":[{"path":"visual.chams.fillColor","label":"Fill color","op":"visual.chams.fillOpacity"},{"path":"visual.chams.outlineColor","label":"Outline color"}]},{"k":"check","path":"visual.chams.filled","label":"Filled","sw":[]},{"k":"enum","path":"visual.chams.renderingType","label":"Rendering Type","options":["Static"]}]},{"path":"visual.tracer","title":"Tracer","rows":[{"k":"check","path":"visual.tracer.enabled","label":"Enabled","sw":[{"path":"visual.tracer.color","label":"Tracer color"}]},{"k":"enum","path":"visual.tracer.origin","label":"Origin","options":["Top"]}]}]]},{"id":"utilities","label":"Safety","columns":[[{"path":"utilities.panicGround","title":"Panic Key","hint":"Press the key to unload the script.","rows":[{"k":"check","path":"utilities.panicGround.enabled","label":"On","sw":[]},{"k":"key","path":"utilities.panicGround.key","label":"Key"}]},{"path":"utilities.streamproof","title":"Streamproof","hint":"Hides the menu and the overlay from screen capture. Needs the executor call set in STREAMPROOF.apply at the top of the script; until it is set, turning this on only prints candidate functions to the console.","rows":[{"k":"check","path":"utilities.streamproof.enabled","label":"Enabled","sw":[]}]}]]}]}]==]
 
 local LIB_SOURCE = [==[
 local uis = game:GetService("UserInputService")
